@@ -110,6 +110,21 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
     ? ["OZ UNPACKED", "DAILY AUS", "DEBATE"]
     : activeSlide?.floating_tags || leadSlide?.floating_tags || ["AUS NEWS", "BRIEFING"];
 
+  const speechSegments = useMemo(() => {
+    const merged: Array<{ start: number; end: number }> = [];
+    const sorted = [...(wordTimings || [])].sort((a, b) => a.start - b.start);
+    for (const w of sorted) {
+      const start = Math.max(0, w.start);
+      const end = Math.max(start + 0.08, w.end);
+      if (merged.length > 0 && start - merged[merged.length - 1].end <= 0.45) {
+        merged[merged.length - 1].end = Math.max(merged[merged.length - 1].end, end);
+      } else {
+        merged.push({ start, end });
+      }
+    }
+    return merged;
+  }, [wordTimings]);
+
   const currentTime = frame / fps;
   const isSpeaking =
     !isOutro &&
@@ -132,7 +147,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
       {/* Main Crisp Voiceover Audio Track */}
       {audioFile && <Audio src={staticFile(audioFile)} volume={1.0} />}
 
-      {/* Subtle Ambient News/Tech BGM Bed (~8% / -24dB under voiceover, gentle swell in Outro) */}
+      {/* Voice-Reactive Ambient News/Tech BGM Bed (smoothly ducks to ~4.2% during active speech, swells on pauses & Outro) */}
       {bgmFile && (
         <Audio
           src={staticFile(bgmFile)}
@@ -147,13 +162,38 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
               [1, 0],
               { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
             );
-            const outroSwell = interpolate(
+            const tSec = f / fps;
+            const duckVol = 0.042;
+            const idleVol = interpolate(
               f,
-              [outroStartFrame - 6, outroStartFrame + 10],
-              [0.08, 0.14],
+              [outroStartFrame - 8, outroStartFrame + 10],
+              [0.125, 0.15],
               { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
             );
-            return outroSwell * fadeIn * fadeOut;
+
+            let duckDepth = 0;
+            if (speechSegments.length > 0) {
+              const attack = 0.18;
+              const release = 0.38;
+              for (const seg of speechSegments) {
+                if (tSec >= seg.start && tSec <= seg.end) {
+                  duckDepth = 1;
+                  break;
+                }
+                if (tSec >= seg.start - attack && tSec < seg.start) {
+                  const u = (tSec - (seg.start - attack)) / attack;
+                  duckDepth = Math.max(duckDepth, u * u * (3 - 2 * u));
+                } else if (tSec > seg.end && tSec <= seg.end + release) {
+                  const u = 1 - (tSec - seg.end) / release;
+                  duckDepth = Math.max(duckDepth, u * u * (3 - 2 * u));
+                }
+              }
+            } else {
+              duckDepth = tSec <= audioDuration ? 1 : 0;
+            }
+
+            const targetVol = idleVol - (idleVol - duckVol) * duckDepth;
+            return targetVol * fadeIn * fadeOut;
           }}
         />
       )}

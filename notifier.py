@@ -518,6 +518,72 @@ def send_digest_notification(subject: str, body: str) -> Dict[str, Any]:
     return {"telegram": tg_ok, "email": email_ok, "skipped": False}
 
 
+def send_token_expiry_alert(
+    token_health: Dict[str, Any],
+    run_url: str = "",
+) -> Dict[str, Any]:
+    """
+    Immediately trigger an urgent SMTP email alert (and Telegram mirror if configured)
+    when the Facebook Page Access Token is invalid, revoked, expired, or expiring
+    within 7 days. Never prints, logs, or includes any token string.
+    """
+    status = str(token_health.get("status") or "invalid").upper()
+    summary = _scrub_error_snippet(str(token_health.get("summary") or "Token requires renewal."), max_len=320)
+    days_left = token_health.get("days_remaining")
+    expires_str = str(token_health.get("expires_at_utc") or "").strip()
+    ts = _utc_now_str()
+
+    if status == "EXPIRING_SOON" and days_left is not None:
+        headline_tag = f"EXPIRING IN {days_left:.1f} DAYS"
+    elif status == "EXPIRED":
+        headline_tag = "EXPIRED"
+    else:
+        headline_tag = "INVALID / REVOKED"
+
+    subject = f"[URGENT][Oz Unpacked] Facebook Page Token {headline_tag}"
+    lines = [
+        f"🚨 [Oz Unpacked] URGENT: Facebook Page Access Token {headline_tag}",
+        "",
+        f"Status: {status}",
+        f"Details: {summary}",
+    ]
+    if expires_str:
+        lines.append(f"Expires At (UTC): {expires_str}")
+    lines.extend(
+        [
+            "",
+            "Action Required:",
+            "1. Generate a fresh long-lived/never-expiring Page Access Token in Meta Graph API Explorer.",
+            "2. Update the `FB_PAGE_ACCESS_TOKEN` secret in GitHub Repo Settings -> Secrets -> Actions.",
+            "",
+            f"Checked At: {ts}",
+        ]
+    )
+    if run_url:
+        lines.append(f"Workflow Run: {run_url}")
+    body = "\n".join(lines)
+
+    has_smtp = bool(
+        os.getenv("SMTP_USER", "").strip()
+        and os.getenv("SMTP_PASS", "").strip()
+    )
+    has_telegram = bool(
+        os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        and os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    )
+
+    if not has_smtp and not has_telegram:
+        logger.warning(
+            "Token expiry alert required (%s) but neither SMTP nor Telegram secrets are configured; skipping cleanly.",
+            headline_tag,
+        )
+        return {"email": False, "telegram": False, "skipped": True}
+
+    email_ok = _send_smtp_email(subject=subject, body=body) if has_smtp else False
+    tg_ok = _send_telegram_message(body) if has_telegram else False
+    return {"email": email_ok, "telegram": tg_ok, "skipped": False}
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Oz Unpacked optional notification helper.")
     subparsers = parser.add_subparsers(dest="command", required=True)

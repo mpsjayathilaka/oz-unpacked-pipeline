@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Literal
 
@@ -16,7 +17,12 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from news_fetcher import strip_source_and_credit_links
+from news_fetcher import (
+    apply_smart_hashtags_to_caption,
+    extract_hashtags_from_text,
+    generate_smart_hashtags,
+    strip_source_and_credit_links,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +251,7 @@ class VideoScriptPayload(BaseModel):
     )
     fb_caption: str = Field(
         description=(
-            "Engaging Facebook Reel caption with relevant Australian news hashtags. "
+            "Engaging Facebook Reel caption with a discussion question. "
             "Do NOT include any URLs, credit links, or 'Source:' text."
         )
     )
@@ -254,9 +260,16 @@ class VideoScriptPayload(BaseModel):
     )
     yt_description: str = Field(
         description=(
-            "YouTube Shorts description with concise summary and Australian news hashtags. "
+            "YouTube Shorts description with concise summary. "
             "Do NOT include any URLs, credit links, or 'Source:' text."
         )
+    )
+    topic_hashtags: List[str] = Field(
+        default_factory=list,
+        description=(
+            "2 to 3 specific Australian topic hashtags (e.g. ['#RBACashRate', '#HousingCrisis']). "
+            "NEVER include publisher names like #ABCNews or #SBSNews."
+        ),
     )
 
 
@@ -378,11 +391,85 @@ def _normalize_slide(slide: Dict[str, Any], slide_idx: int) -> Dict[str, Any]:
     }
 
 
+def polish_narration_for_voiceover(script_text: str) -> str:
+    """
+    Polish narration text for natural, broadcast-grade Australian TTS delivery:
+    - Strip stray markdown, URLs, and stage directions
+    - Convert robotic symbols (-- / ; / abbreviations) into clean natural spoken phrasing
+    - Normalize sentence pacing punctuation so edge-tts pauses naturally between ideas
+    """
+    text = strip_source_and_credit_links(script_text or "")
+    text = re.sub(r"\[[^\]]+\]", " ", text)
+    text = re.sub(r"[*_`#]", "", text)
+    # Clean spoken replacements for common written shorthand
+    replacements = [
+        (r"\bAUD\s*\$?", "$"),
+        (r"\bA\$", "$"),
+        (r"\be\.g\.?\b", "for example"),
+        (r"\bi\.e\.?\b", "that is"),
+        (r"\bapprox\.?\b", "about"),
+        (r"\bvs\.?\b", "versus"),
+        (r"\s*[—–]+\s*", ", "),
+        (r"\s*--\s*", ", "),
+        (r"\s*;\s*", ". "),
+    ]
+    for pat, repl in replacements:
+        text = re.sub(pat, repl, text, flags=re.IGNORECASE)
+
+    text = re.sub(r"\s+([,.!?])", r"\1", text)
+    text = re.sub(r"([,.!?])([A-Za-z])", r"\1 \2", text)
+    text = re.sub(r"\s+", " ", text).strip()
+
+    # Add a gentle breath comma inside overly long unpunctuated clauses (>20 words)
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    polished_sentences: List[str] = []
+    for sent in sentences:
+        s = sent.strip()
+        if not s:
+            continue
+        if len(s.split()) > 20 and "," not in s:
+            s = re.sub(
+                r"\s+(and|but|while|because|meaning|which)\s+",
+                r", \1 ",
+                s,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        if s[-1] not in ".!?":
+            s += "."
+        polished_sentences.append(s)
+
+    return " ".join(polished_sentences).strip()
+
+
+def _infer_reel_category(article: Dict[str, Any], slides: List[Dict[str, Any]]) -> str:
+    """Infer one of the 5 brand categories for Smart Hashtag Rotation in Reels/Shorts."""
+    probe = " ".join(
+        [
+            str(article.get("title") or ""),
+            str(article.get("summary") or ""),
+            " ".join(str(s.get("hero_scene") or "") for s in slides),
+            " ".join(str(s.get("icon_keyword") or "") for s in slides),
+        ]
+    ).upper()
+    if any(k in probe for k in ("BREAKING", "URGENT", "EMERGENCY", "FIRE_ALERT")):
+        return "BREAKING"
+    if any(k in probe for k in ("VISA", "MIGRAT", "CITIZEN", "COURT_LAW", "POLICE_FLASH", "FINE", "PENALT", "LAW")):
+        return "VISA_LAW"
+    if any(k in probe for k in ("RBA", "INTEREST RATE", "INFLATION", "MORTGAGE", "ECONOMY_CHART", "MONEY_RAIN", "HOUSE_PRICE", "COST OF LIVING", "TAX", "SUPER")):
+        return "FINANCE"
+    if any(k in probe for k in ("RAIN_FALLING", "STORM_WEATHER", "CYCLONE", "FLOOD", "HEATWAVE", "BUSHFIRE", "WEATHER")):
+        return "WEATHER"
+    return "AUSTRALIA"
+
+
 def _normalize_payload(data: Dict[str, Any], article: Dict[str, str]) -> Dict[str, Any]:
-    """Enforce hard length and formatting constraints after model generation."""
+    """Enforce hard length, narration polish, zero source links, and rotated smart hashtags."""
     hook_words = data.get("hook", "").split()
     if len(hook_words) > 7:
         data["hook"] = " ".join(hook_words[:7])
+
+    data["voiceover_script"] = polish_narration_for_voiceover(data.get("voiceover_script") or "")
 
     yt_title = (data.get("yt_title") or article["title"]).strip()
     if "#shorts" not in yt_title.lower():
@@ -394,11 +481,47 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, str]) -> Dict[st
         yt_title = f"{base[: 79 - len(suffix)].rstrip()}{suffix}"
     data["yt_title"] = yt_title
 
-    data["fb_caption"] = strip_source_and_credit_links(data.get("fb_caption") or "")
-    data["yt_description"] = strip_source_and_credit_links(data.get("yt_description") or "")
-
     raw_slides = (data.get("slides") or [])[:4]
     data["slides"] = [_normalize_slide(s, idx) for idx, s in enumerate(raw_slides)]
+
+    category = _infer_reel_category(article, data["slides"])
+    data["category"] = category
+
+    raw_fb = str(data.get("fb_caption") or "")
+    raw_yt = str(data.get("yt_description") or "")
+    topic_candidates = (
+        list(data.get("topic_hashtags") or [])
+        + extract_hashtags_from_text(raw_fb)
+        + extract_hashtags_from_text(raw_yt)
+    )
+    story_context = " ".join(
+        [
+            str(article.get("title") or ""),
+            str(article.get("summary") or ""),
+            str(data.get("hook") or ""),
+            data["voiceover_script"][:500],
+        ]
+    )
+
+    fb_tags = generate_smart_hashtags(
+        category=category,
+        story_text=story_context,
+        topic_tags=topic_candidates,
+        include_shorts_tag=False,
+        min_tags=4,
+        max_tags=5,
+    )
+    yt_tags = generate_smart_hashtags(
+        category=category,
+        story_text=story_context,
+        topic_tags=topic_candidates,
+        include_shorts_tag=True,
+        min_tags=4,
+        max_tags=5,
+    )
+    data["hashtags"] = fb_tags
+    data["fb_caption"] = apply_smart_hashtags_to_caption(raw_fb, fb_tags)
+    data["yt_description"] = apply_smart_hashtags_to_caption(raw_yt, yt_tags)
 
     cta_raw = str(data.get("cta_question") or "").strip()
     cta_words = cta_raw.split()
@@ -450,10 +573,12 @@ STRICT GUIDELINES:
    If no real number exists for a slide, leave `stat_value` as "".
 2. Visual-first & zero empty space: Every slide must drive rich, relevant visuals!
 3. `hook`: Ultra-punchy cover headline (strictly max 7 words).
-4. `voiceover_script`: 75 to 100 words (~28-38 seconds spoken aloud). Conversational,
-   crisp, natural Australian English (smart and modern, no cringey clichés). End with
-   "Follow Oz Unpacked for your daily Australian news." Plain spoken text only—no
-   stage directions, no bullet points, no emojis, no hashtags.
+4. `voiceover_script`: 75 to 100 words (~28-38 seconds spoken aloud). Write crisp, natural,
+   modern Australian broadcast English (warm and conversational, zero cringey clichés or stiff
+   press-release jargon). Use short punchy sentences (8-16 words each) with natural commas and
+   full stops so the voiceover breathes smoothly. End with "Follow Oz Unpacked for your daily
+   Australian news." Plain spoken text only—no stage directions, no brackets, no bullet points,
+   no emojis, no hashtags.
 5. `slides`: Exactly 3 or 4 scenes matching the chronological flow of `voiceover_script`:
    - `title`: 2 to 4 words MAX (bold visual header)
    - `key_stat_or_point`: Max 5 words (short bold headline)
@@ -487,11 +612,13 @@ STRICT GUIDELINES:
    - `sticker_cues`: 1 to 2 cues with exact `trigger_word` from `voiceover_script`,
      a specific `scene_type` (never generic), and matching `motion`.
 6. `cta_question`: Debate-sparking question for the 2-second outro card (strictly max 7 words).
-7. `fb_caption`: Engaging 2-3 line Facebook Reel caption with a discussion question and 4-6
-   Australian news hashtags. NEVER include any URLs, links, or "Source:" / "Credit:" lines.
+7. `fb_caption`: Engaging 2-3 line Facebook Reel caption with a discussion question.
+   NEVER include any URLs, links, or "Source:" / "Credit:" lines.
 8. `yt_title`: Catchy YouTube Shorts title strictly under 80 characters, MUST include `#Shorts`.
-9. `yt_description`: Short engaging summary and relevant hashtags including #Shorts #OzUnpacked
-   #AustraliaNews. NEVER include any URLs, links, or "Source:" / "Credit:" lines.
+9. `yt_description`: Short engaging summary for YouTube Shorts. NEVER include any URLs, links,
+   or "Source:" / "Credit:" lines.
+10. `topic_hashtags`: 2 to 3 specific topic hashtags for this story (e.g. `["#RBACashRate", "#MortgagePressure"]`).
+    NEVER include publisher names like `#ABCNews` or `#SBSNews`.
 """.strip()
 
     interaction = None

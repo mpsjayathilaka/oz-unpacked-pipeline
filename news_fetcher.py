@@ -10,12 +10,14 @@ and the rich article/image extractor for Editorial Photo Posts
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -847,15 +849,28 @@ def _enrich_article_entry(article: Dict[str, str], raw_entry: Any) -> Dict[str, 
         else article["summary"]
     )
 
+    corroborating = article.get("cross_checked_summaries") or []
+    if corroborating:
+        extra_notes = "\n\n".join(
+            strip_source_and_credit_links(s) for s in corroborating if str(s).strip()
+        ).strip()
+        if extra_notes:
+            full_text = (
+                f"{full_text}\n\n"
+                f"Additional corroborating details from secondary Australian coverage:\n"
+                f"{extra_notes}"
+            )[:4200].strip()
+
     enriched: Dict[str, Any] = {
         **article,
         "image_url": image_url,
         "full_text": full_text,
     }
     logger.info(
-        "Enriched article: image_found=%s, full_text_chars=%d, date=%s",
+        "Enriched article: image_found=%s, full_text_chars=%d, cross_checked=%s, date=%s",
         bool(image_url),
         len(full_text),
+        bool(article.get("cross_checked")),
         enriched["date_str"],
     )
     return enriched
@@ -982,6 +997,14 @@ def _find_unposted_entries(
 
     if not selected:
         logger.info("All unseen RSS entries were filtered as semantic duplicates.")
+        return selected
+
+    # Cross-check each selected candidate against articles from OTHER feeds (e.g. ABC + SBS)
+    # so corroborating facts are merged cleanly into Gemini's context without leaking source links.
+    all_raw_articles = [art for _, _, _, art, _ in raw_candidates]
+    for art, _ in selected:
+        merge_cross_source_facts(art, all_raw_articles)
+
     return selected
 
 
@@ -998,7 +1021,7 @@ _SOURCE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_SOURCE_RE = re.compile(
-    r"\s*(?:\(\s*(?:source|credit|via)\s*[:\-–—][^)]*\)|(?:source|credit)\s*[:\-–—][^\n#]+)",
+    r"\s*(?:\(\s*(?:source|credit|via)\s*[:\-–—][^)]*\)|(?:source|credit|read\s+more|full\s+(?:story|article))\s*[:\-–—][^\n#]*)",
     re.IGNORECASE,
 )
 
@@ -1037,6 +1060,360 @@ def strip_source_and_credit_links(text: str) -> str:
     result = "\n".join(cleaned_lines)
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
     return result
+
+
+# ---------- MULTI-SOURCE FACT CROSS-CHECK (ABC + SBS) ----------
+
+def merge_cross_source_facts(
+    primary_article: Dict[str, Any],
+    other_articles: List[Dict[str, Any]],
+    overlap_threshold: float = 0.50,
+    jaccard_threshold: float = 0.45,
+) -> Dict[str, Any]:
+    """
+    Cross-check `primary_article` against candidate articles from DIFFERENT feeds
+    (e.g., ABC News + SBS News) by headline/keyword similarity. When a matching story
+    is found, merge its clean summary facts (strictly stripped of URLs/source credits)
+    into `primary_article["cross_checked_summaries"]` and `primary_article["cross_checked"]`.
+    """
+    primary_title = str(primary_article.get("title") or "")
+    primary_link = str(primary_article.get("link") or "")
+    primary_source = str(primary_article.get("source_name") or primary_article.get("source") or "").lower()
+    primary_tokens = set(normalize_title_keywords(primary_title))
+
+    if len(primary_tokens) < 2:
+        primary_article.setdefault("cross_checked", False)
+        primary_article.setdefault("cross_checked_summaries", [])
+        return primary_article
+
+    merged_summaries: List[str] = list(primary_article.get("cross_checked_summaries") or [])
+    seen_texts: Set[str] = {s.lower() for s in merged_summaries}
+    primary_summary_clean = strip_source_and_credit_links(str(primary_article.get("summary") or ""))
+    if primary_summary_clean:
+        seen_texts.add(primary_summary_clean.lower())
+
+    matched_count = 0
+    for other in other_articles:
+        other_link = str(other.get("link") or "")
+        other_source = str(other.get("source_name") or other.get("source") or "").lower()
+        if other_link and other_link == primary_link:
+            continue
+        if primary_source and other_source and other_source == primary_source:
+            continue
+
+        other_title = str(other.get("title") or "")
+        other_tokens = set(normalize_title_keywords(other_title))
+        shared, jaccard, overlap = compute_title_similarity(primary_tokens, other_tokens)
+        is_match = (
+            (shared >= SEMANTIC_MIN_SHARED_TOKENS and (overlap >= overlap_threshold or jaccard >= jaccard_threshold))
+            or (shared >= 2 and jaccard >= 0.55 and min(len(primary_tokens), len(other_tokens)) <= 3)
+        )
+        if not is_match:
+            continue
+
+        other_summary = strip_source_and_credit_links(str(other.get("summary") or ""))
+        other_title_clean = strip_source_and_credit_links(other_title)
+        snippet_parts = [p for p in (other_title_clean, other_summary) if p]
+        snippet = " — ".join(snippet_parts) if len(snippet_parts) == 2 and other_title_clean.lower() not in other_summary.lower() else (other_summary or other_title_clean)
+        snippet = strip_source_and_credit_links(snippet)
+        if snippet and snippet.lower() not in seen_texts:
+            merged_summaries.append(snippet)
+            seen_texts.add(snippet.lower())
+            matched_count += 1
+
+    primary_article["cross_checked"] = bool(merged_summaries)
+    primary_article["cross_checked_summaries"] = merged_summaries[:2]
+    if matched_count > 0:
+        logger.info(
+            "Multi-source cross-check matched %d corroborating feed item(s) for '%s'.",
+            matched_count,
+            primary_title,
+        )
+    return primary_article
+
+
+# ---------- SMART HASHTAG ROTATION ENGINE ----------
+
+CATEGORY_HASHTAG_POOLS: Dict[str, List[str]] = {
+    "BREAKING": ["#BreakingNewsAU", "#AusBreaking", "#AustraliaUpdate"],
+    "FINANCE": ["#AusFinance", "#CostOfLivingAU", "#AussieMoney", "#AustralianEconomy"],
+    "VISA_LAW": ["#AustralianVisa", "#AusLaw", "#MigrationAustralia", "#AussieRules"],
+    "WEATHER": ["#AustraliaWeather", "#AusWeather", "#BOMAlert", "#AussieWeather"],
+    "AUSTRALIA": ["#AustraliaNews", "#AusNews", "#AussieNews", "#AustraliaToday"],
+}
+
+AUSTRALIAN_LOCATION_TAGS: List[Tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bsydney\b", re.IGNORECASE), "#Sydney"),
+    (re.compile(r"\bmelbourne\b", re.IGNORECASE), "#Melbourne"),
+    (re.compile(r"\bbrisbane\b", re.IGNORECASE), "#Brisbane"),
+    (re.compile(r"\bperth\b", re.IGNORECASE), "#Perth"),
+    (re.compile(r"\badelaide\b", re.IGNORECASE), "#Adelaide"),
+    (re.compile(r"\bcanberra\b|\bact\b", re.IGNORECASE), "#Canberra"),
+    (re.compile(r"\bhobart\b", re.IGNORECASE), "#Hobart"),
+    (re.compile(r"\bdarwin\b|\bnorthern territory\b", re.IGNORECASE), "#Darwin"),
+    (re.compile(r"\bgold coast\b", re.IGNORECASE), "#GoldCoast"),
+    (re.compile(r"\bqueensland\b|\bqld\b", re.IGNORECASE), "#Queensland"),
+    (re.compile(r"\bvictoria\b|\bvic\b", re.IGNORECASE), "#Victoria"),
+    (re.compile(r"\bnew south wales\b|\bnsw\b", re.IGNORECASE), "#NSW"),
+    (re.compile(r"\btasmania\b|\btas\b", re.IGNORECASE), "#Tasmania"),
+    (re.compile(r"\bwestern australia\b", re.IGNORECASE), "#WesternAustralia"),
+    (re.compile(r"\bsouth australia\b", re.IGNORECASE), "#SouthAustralia"),
+]
+
+_BANNED_HASHTAG_FRAGMENTS = (
+    "abcnews",
+    "abcaustralia",
+    "sbsnews",
+    "sbsaustralia",
+    "9news",
+    "ninenews",
+    "7news",
+    "sevennews",
+    "skynews",
+    "guardian",
+    "smh",
+    "theage",
+    "newscomau",
+    "heraldsun",
+    "dailytelegraph",
+    "afr",
+    "reuters",
+    "bbc",
+    "cnn",
+    "apnews",
+    "source",
+    "credit",
+    "http",
+    "www",
+)
+
+_RECENT_HASHTAG_SETS: deque[frozenset[str]] = deque(maxlen=12)
+_HASHTAG_ROTATION_COUNTER = 0
+
+
+def sanitize_hashtag(raw: str) -> Optional[str]:
+    """Normalize a candidate tag into `#PascalOrWord` and reject source/outlet names."""
+    token = re.sub(r"[^A-Za-z0-9]+", "", str(raw or "").strip().lstrip("#"))
+    if len(token) < 2 or len(token) > 28:
+        return None
+    low = token.lower()
+    if low in {"sbs", "abc", "source", "credit", "link", "news"}:
+        return None
+    if any(frag in low for frag in _BANNED_HASHTAG_FRAGMENTS):
+        return None
+    return f"#{token}"
+
+
+def detect_australian_location_tag(text: str) -> Optional[str]:
+    """Detect the primary Australian city or state mentioned in the story."""
+    blob = str(text or "")
+    if not blob:
+        return None
+    for pattern, tag in AUSTRALIAN_LOCATION_TAGS:
+        if pattern.search(blob):
+            return tag
+    return None
+
+
+def _count_history_lines(filepath: str = "posted_news.txt") -> int:
+    path = Path(filepath)
+    if not path.is_file():
+        return 0
+    try:
+        return sum(1 for l in path.read_text(encoding="utf-8").splitlines() if l.strip())
+    except OSError:
+        return 0
+
+
+def generate_smart_hashtags(
+    category: str,
+    story_text: str,
+    topic_tags: Optional[List[str]] = None,
+    *,
+    brand_tag: str = "#OzUnpacked",
+    extra_required_tag: Optional[str] = None,
+    include_shorts_tag: bool = False,
+    rotation_index: Optional[int] = None,
+    posted_file: str = "posted_news.txt",
+    min_tags: int = 4,
+    max_tags: int = 5,
+) -> List[str]:
+    """
+    Generate 4-5 targeted, rotating hashtags for an Oz Unpacked post/video:
+      1. Core brand tag (`#OzUnpacked`)
+      2. Primary category tag (`BREAKING` -> `#BreakingNewsAU`, `FINANCE` -> `#AusFinance`,
+         `VISA_LAW` -> `#AustralianVisa`/`#AusLaw`, `WEATHER` -> `#AustraliaWeather`,
+         `AUSTRALIA` -> `#AustraliaNews`)
+      3. Optional series/platform tag (`#VisaUpdateWednesday`, `#AusFinanceFriday`, `#Shorts`)
+      4. Detected Australian city/state tag when mentioned in `story_text`
+      5. 1-2 topic-specific rotating tags from Gemini (strictly excluding publisher names)
+
+    Rotates secondary tags deterministically + tracks recent emitted sets so two
+    consecutive posts never repeat an identical hashtag block.
+    """
+    global _HASHTAG_ROTATION_COUNTER
+
+    cat_key = str(category or "AUSTRALIA").strip().upper()
+    if cat_key not in CATEGORY_HASHTAG_POOLS:
+        cat_key = "AUSTRALIA"
+
+    pool = CATEGORY_HASHTAG_POOLS[cat_key]
+    if rotation_index is None:
+        base_seed = _count_history_lines(posted_file) + _HASHTAG_ROTATION_COUNTER
+        story_hash = int(hashlib.sha256(str(story_text or "").encode("utf-8")).hexdigest()[:6], 16)
+        rot = base_seed + (story_hash % 7)
+    else:
+        rot = int(rotation_index)
+    _HASHTAG_ROTATION_COUNTER += 1
+
+    # Always keep the category's primary tag strong, while allowing VISA_LAW to alternate
+    # cleanly between #AustralianVisa and #AusLaw when appropriate
+    if cat_key == "VISA_LAW":
+        law_probe = str(story_text or "").lower()
+        if any(k in law_probe for k in ("visa", "migrat", "immigrat", "citizenship", "subclass", "pr ", "sponsor")):
+            primary_cat_tag = "#AustralianVisa"
+        elif any(k in law_probe for k in ("fine", "law", "court", "ban", "penalt", "police", "rule")):
+            primary_cat_tag = "#AusLaw"
+        else:
+            primary_cat_tag = pool[rot % 2]
+    else:
+        primary_cat_tag = pool[0]
+
+    location_tag = detect_australian_location_tag(story_text)
+
+    clean_topic_tags: List[str] = []
+    seen_topic_low: Set[str] = set()
+    for raw in topic_tags or []:
+        c = sanitize_hashtag(raw)
+        if c and c.lower() not in seen_topic_low:
+            seen_topic_low.add(c.lower())
+            clean_topic_tags.append(c)
+
+    # Rotate topic_tags order deterministically when >2 are provided
+    if len(clean_topic_tags) > 2:
+        shift = rot % len(clean_topic_tags)
+        clean_topic_tags = clean_topic_tags[shift:] + clean_topic_tags[:shift]
+
+    def _assemble(variant_offset: int) -> List[str]:
+        chosen: List[str] = []
+        seen: Set[str] = set()
+
+        def _add(tag: Optional[str]) -> None:
+            if not tag or len(chosen) >= max_tags:
+                return
+            san = tag if tag in {"#OzUnpacked", "#Shorts"} else sanitize_hashtag(tag)
+            if san and san.lower() not in seen:
+                seen.add(san.lower())
+                chosen.append(san)
+
+        _add(brand_tag)
+        _add(primary_cat_tag)
+        if extra_required_tag:
+            _add(extra_required_tag)
+        if location_tag:
+            _add(location_tag)
+
+        # Pick 1-2 topic tags (rotated by variant_offset; if retrying to avoid consecutive
+        # duplicate sets, leave 1 slot open for a fresh rotating secondary tag)
+        if clean_topic_tags:
+            t_shift = variant_offset % len(clean_topic_tags)
+            rotated_topics = clean_topic_tags[t_shift:] + clean_topic_tags[:t_shift]
+            base_budget = 1 if (include_shorts_tag or variant_offset > 0) else 2
+            added_topics = 0
+            for t in rotated_topics:
+                if len(chosen) >= (max_tags - (1 if include_shorts_tag else 0)):
+                    break
+                if t.lower() not in seen:
+                    _add(t)
+                    added_topics += 1
+                    if added_topics >= base_budget:
+                        break
+
+        # Fill up to min_tags..max_tags using rotating secondary category/Australian tags
+        backup_pool = pool[1:] + CATEGORY_HASHTAG_POOLS["AUSTRALIA"] + ["#AussieLife", "#AusUpdate"]
+        b_shift = (rot + variant_offset) % len(backup_pool)
+        rotated_backups = backup_pool[b_shift:] + backup_pool[:b_shift]
+        target_before_shorts = max_tags - (1 if include_shorts_tag else 0)
+        for b in rotated_backups:
+            if len(chosen) >= min(max_tags, max(min_tags, target_before_shorts)):
+                break
+            _add(b)
+
+        if include_shorts_tag:
+            if "#shorts" not in seen:
+                if len(chosen) >= max_tags:
+                    chosen[-1] = "#Shorts"
+                else:
+                    chosen.append("#Shorts")
+
+        return chosen[:max_tags]
+
+    # Avoid emitting an identical hashtag set to the immediately preceding post
+    prev_set = _RECENT_HASHTAG_SETS[-1] if _RECENT_HASHTAG_SETS else None
+    result = _assemble(0)
+    if prev_set is not None and frozenset(t.lower() for t in result) == prev_set:
+        for attempt in range(1, 6):
+            cand = _assemble(attempt)
+            if frozenset(t.lower() for t in cand) != prev_set:
+                result = cand
+                break
+
+    _RECENT_HASHTAG_SETS.append(frozenset(t.lower() for t in result))
+    return result
+
+
+def extract_hashtags_from_text(text: str) -> List[str]:
+    """Extract clean hashtags already appearing in text (excluding banned source names)."""
+    found = re.findall(r"#[A-Za-z][A-Za-z0-9_]{1,28}", str(text or ""))
+    out: List[str] = []
+    seen: Set[str] = set()
+    for raw in found:
+        clean = sanitize_hashtag(raw)
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            out.append(clean)
+    return out
+
+
+def apply_smart_hashtags_to_caption(caption_text: str, hashtags: List[str]) -> str:
+    """
+    Strip source/credit links and any trailing repetitive hashtag lines from `caption_text`,
+    then append the clean 4-5 rotated hashtag block on a final line.
+    """
+    cleaned = strip_source_and_credit_links(caption_text)
+    lines = cleaned.splitlines()
+
+    # Drop trailing lines that consist solely of hashtags (so we replace with our rotated 4-5 tags)
+    while lines:
+        tail = lines[-1].strip()
+        if not tail:
+            lines.pop()
+            continue
+        tokens = tail.split()
+        if tokens and all(tok.startswith("#") for tok in tokens):
+            lines.pop()
+            continue
+        break
+
+    # Also strip trailing inline hashtags at the end of the final paragraph (1 or more)
+    # and scrub any banned publisher/source hashtags (e.g. #ABCNews, #SBSNews) anywhere in body.
+    if lines:
+        lines[-1] = re.sub(r"(?:\s+#[A-Za-z0-9_]+)+\s*$", "", lines[-1]).rstrip()
+
+    cleaned_body_lines: List[str] = []
+    for ln in lines:
+        def _keep_or_drop_tag(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            return tok if sanitize_hashtag(tok) is not None else ""
+        ln_clean = re.sub(r"#[A-Za-z0-9_]+", _keep_or_drop_tag, ln)
+        ln_clean = re.sub(r"[ \t]{2,}", " ", ln_clean).strip()
+        cleaned_body_lines.append(ln_clean)
+
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_body_lines)).strip()
+    tag_line = " ".join(hashtags).strip()
+    if body and tag_line:
+        return f"{body}\n\n{tag_line}"
+    return tag_line or body
 
 
 def _call_gemini_news_scorer(

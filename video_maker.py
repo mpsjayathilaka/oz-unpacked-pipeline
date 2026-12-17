@@ -35,6 +35,7 @@ REMOTION_DIR = BASE_DIR / "remotion_studio"
 
 DEFAULT_TTS_VOICE = "en-AU-WilliamNeural"
 FALLBACK_TTS_VOICE = "en-AU-NatashaNeural"
+DEFAULT_TTS_RATE = "+2%"
 
 
 def _find_binary(name: str) -> str:
@@ -89,10 +90,11 @@ async def _synthesize_edge_tts_with_timings(
     output_mp3: Path,
 ) -> List[Dict[str, Any]]:
     """Stream edge-tts audio to MP3 while capturing exact word-level timestamps."""
+    tts_rate = os.getenv("TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
     communicate = edge_tts.Communicate(
         text=text,
         voice=voice,
-        rate="+4%",
+        rate=tts_rate,
         boundary="WordBoundary",
     )
     word_timings: List[Dict[str, Any]] = []
@@ -261,6 +263,56 @@ def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
         _write_mono_wav(pop_path, samples, sample_rate)
 
     return whoosh_path, pop_path
+
+
+def build_speech_ducking_segments(
+    word_timings: List[Dict[str, Any]],
+    merge_gap_sec: float = 0.45,
+) -> List[Tuple[float, float]]:
+    """
+    Merge adjacent word timestamps separated by less than `merge_gap_sec` into smooth
+    continuous speech intervals so background music ducks smoothly without pumping.
+    """
+    segments: List[Tuple[float, float]] = []
+    for item in sorted(word_timings or [], key=lambda w: float(w.get("start", 0.0))):
+        start = max(0.0, float(item.get("start", 0.0)))
+        end = max(start + 0.08, float(item.get("end", start + 0.12)))
+        if segments and start - segments[-1][1] <= merge_gap_sec:
+            segments[-1] = (segments[-1][0], max(segments[-1][1], end))
+        else:
+            segments.append((start, end))
+    return segments
+
+
+def compute_ducked_bgm_volume(
+    t_sec: float,
+    speech_segments: List[Tuple[float, float]],
+    duck_volume: float = 0.042,
+    idle_volume: float = 0.125,
+    attack_sec: float = 0.18,
+    release_sec: float = 0.38,
+) -> float:
+    """
+    Compute smooth voice-reactive BGM gain at time `t_sec`:
+    ducks smoothly down to `duck_volume` during active narration and swells back to
+    `idle_volume` during pauses, intro, and outro.
+    """
+    if not speech_segments:
+        return duck_volume
+
+    duck_depth = 0.0
+    for start, end in speech_segments:
+        if start <= t_sec <= end:
+            duck_depth = 1.0
+            break
+        if start - attack_sec <= t_sec < start:
+            u = (t_sec - (start - attack_sec)) / max(1e-6, attack_sec)
+            duck_depth = max(duck_depth, u * u * (3.0 - 2.0 * u))
+        elif end < t_sec <= end + release_sec:
+            u = 1.0 - ((t_sec - end) / max(1e-6, release_sec))
+            duck_depth = max(duck_depth, u * u * (3.0 - 2.0 * u))
+
+    return idle_volume - (idle_volume - duck_volume) * duck_depth
 
 
 def synthesize_ambient_bgm(bgm_path: Path, duration_sec: float) -> Path:

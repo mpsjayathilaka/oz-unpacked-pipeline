@@ -15,6 +15,8 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +33,8 @@ logger = logging.getLogger("oz_unpacked_weekly")
 
 BASE_DIR = Path(__file__).resolve().parent
 URL_DATE_RE = re.compile(r"/(20\d{2}-\d{2}-\d{2})/")
+TOKEN_EXPIRY_WARNING_DAYS = 7.0
+DEFAULT_GRAPH_API_VERSION = "v21.0"
 
 
 def _clean_item_label(raw_line: str) -> str:
@@ -186,6 +190,194 @@ def _fetch_github_actions_stats(days: int, now_utc: datetime) -> Optional[Dict[s
     return stats or None
 
 
+def _graph_api_get(url: str, timeout: int = 12) -> Tuple[int, Dict[str, Any]]:
+    """
+    Execute a GET request to Meta Graph API without EVER logging the URL, query string,
+    or token values. Returns `(http_status, parsed_json_dict)`.
+    """
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "OzUnpackedTokenMonitor/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", resp.getcode()))
+            raw = resp.read().decode("utf-8", errors="replace")
+            return status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except ValueError:
+            parsed = {"error": {"message": f"HTTP {exc.code}"}}
+        return int(exc.code), parsed
+
+
+def _evaluate_debug_token_data(data: Dict[str, Any], now_utc: datetime) -> Dict[str, Any]:
+    """Interpret Meta Graph API `/debug_token` `data` object cleanly."""
+    is_valid = bool(data.get("is_valid", False))
+    if not is_valid:
+        err_obj = data.get("error") if isinstance(data.get("error"), dict) else {}
+        reason = notifier._scrub_error_snippet(str(err_obj.get("message") or "Token is no longer valid."))
+        return {
+            "status": "invalid",
+            "healthy": False,
+            "needs_alert": True,
+            "days_remaining": 0.0,
+            "expires_at_utc": "",
+            "summary": f"INVALID / REVOKED — {reason}",
+        }
+
+    # Check both `expires_at` and `data_access_expires_at` (0 means never expires)
+    exp_ts = int(data.get("expires_at") or 0)
+    data_exp_ts = int(data.get("data_access_expires_at") or 0)
+    effective_ts = 0
+    if exp_ts > 0 and data_exp_ts > 0:
+        effective_ts = min(exp_ts, data_exp_ts)
+    elif exp_ts > 0:
+        effective_ts = exp_ts
+    elif data_exp_ts > 0:
+        effective_ts = data_exp_ts
+
+    if effective_ts == 0:
+        return {
+            "status": "valid",
+            "healthy": True,
+            "needs_alert": False,
+            "days_remaining": None,
+            "expires_at_utc": "Never",
+            "summary": "Valid (Never expires)",
+        }
+
+    exp_dt = datetime.fromtimestamp(effective_ts, tz=timezone.utc)
+    days_left = (exp_dt - now_utc).total_seconds() / 86400.0
+    exp_str = exp_dt.strftime("%Y-%m-%d %H:%M UTC")
+
+    if days_left <= 0:
+        return {
+            "status": "expired",
+            "healthy": False,
+            "needs_alert": True,
+            "days_remaining": 0.0,
+            "expires_at_utc": exp_str,
+            "summary": f"EXPIRED on {exp_str}",
+        }
+
+    if days_left <= TOKEN_EXPIRY_WARNING_DAYS:
+        return {
+            "status": "expiring_soon",
+            "healthy": False,
+            "needs_alert": True,
+            "days_remaining": round(days_left, 1),
+            "expires_at_utc": exp_str,
+            "summary": f"EXPIRING SOON ({days_left:.1f} days remaining; expires {exp_str})",
+        }
+
+    return {
+        "status": "valid",
+        "healthy": True,
+        "needs_alert": False,
+        "days_remaining": round(days_left, 1),
+        "expires_at_utc": exp_str,
+        "summary": f"Valid ({days_left:.1f} days remaining; expires {exp_str})",
+    }
+
+
+def check_facebook_token_health(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Check Facebook Page Access Token health via Meta Graph API:
+      - Uses `/debug_token` with `FB_APP_ID|FB_APP_SECRET` when configured (or self-debug
+        fallback when only `FB_PAGE_ACCESS_TOKEN` is present).
+      - Falls back gracefully to `/me?fields=id,name` if `/debug_token` requires an app token.
+      - Flags `needs_alert=True` if invalid, revoked, expired, or expiring within 7 days.
+      - Security: NEVER logs or returns token values.
+    """
+    now = now_utc or datetime.now(timezone.utc)
+    page_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+    if not page_token:
+        return {
+            "status": "not_configured",
+            "healthy": True,
+            "needs_alert": False,
+            "days_remaining": None,
+            "expires_at_utc": "",
+            "summary": "Not configured (skipped)",
+        }
+
+    app_id = os.getenv("FB_APP_ID", "").strip()
+    app_secret = os.getenv("FB_APP_SECRET", "").strip()
+    graph_ver = os.getenv("FB_GRAPH_API_VERSION", DEFAULT_GRAPH_API_VERSION).strip() or DEFAULT_GRAPH_API_VERSION
+    base = f"https://graph.facebook.com/{graph_ver}"
+
+    # 1. Try /debug_token (preferred: returns exact expires_at + is_valid)
+    debug_access = f"{app_id}|{app_secret}" if (app_id and app_secret) else page_token
+    debug_qs = urllib.parse.urlencode({"input_token": page_token, "access_token": debug_access})
+    try:
+        status_code, payload = _graph_api_get(f"{base}/debug_token?{debug_qs}")
+        if status_code == 200 and isinstance(payload.get("data"), dict):
+            result = _evaluate_debug_token_data(payload["data"], now_utc=now)
+            logger.info("Meta token check (/debug_token): status=%s", result["status"])
+            return result
+        # If app credentials WERE supplied and Meta explicitly rejected the token with 190/invalid
+        if app_id and app_secret and isinstance(payload.get("error"), dict):
+            err = payload["error"]
+            msg = notifier._scrub_error_snippet(str(err.get("message") or f"HTTP {status_code}"))
+            return {
+                "status": "invalid",
+                "healthy": False,
+                "needs_alert": True,
+                "days_remaining": 0.0,
+                "expires_at_utc": "",
+                "summary": f"INVALID / ERROR (HTTP {status_code}, code={err.get('code')}): {msg}",
+            }
+    except Exception as exc:
+        logger.warning("Meta /debug_token check failed (%s); falling back to /me check.", type(exc).__name__)
+
+    # 2. Graceful fallback when only FB_PAGE_ACCESS_TOKEN is set: GET /me?fields=id,name
+    me_qs = urllib.parse.urlencode({"fields": "id,name", "access_token": page_token})
+    try:
+        status_code, payload = _graph_api_get(f"{base}/me?{me_qs}")
+        if status_code == 200 and payload.get("id"):
+            page_name = str(payload.get("name") or "Page")
+            page_id = str(payload.get("id"))
+            logger.info("Meta token check (/me fallback): status=valid (page_id=%s)", page_id)
+            return {
+                "status": "valid",
+                "healthy": True,
+                "needs_alert": False,
+                "days_remaining": None,
+                "expires_at_utc": "",
+                "summary": f"Valid (Page: {page_name}; add FB_APP_ID/FB_APP_SECRET to inspect exact expiry)",
+            }
+        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        msg = notifier._scrub_error_snippet(str(err.get("message") or f"HTTP {status_code}"))
+        logger.warning("Meta token check (/me fallback): INVALID (HTTP %d, code=%s)", status_code, err.get("code"))
+        return {
+            "status": "invalid",
+            "healthy": False,
+            "needs_alert": True,
+            "days_remaining": 0.0,
+            "expires_at_utc": "",
+            "summary": f"INVALID / REVOKED (HTTP {status_code}, code={err.get('code')}): {msg}",
+        }
+    except Exception as exc:
+        # Network blip — log safely without claiming the token itself is revoked
+        logger.warning("Meta /me token health check encountered network error (%s).", type(exc).__name__)
+        return {
+            "status": "check_error",
+            "healthy": True,
+            "needs_alert": False,
+            "days_remaining": None,
+            "expires_at_utc": "",
+            "summary": f"Check unavailable ({type(exc).__name__})",
+        }
+
+
 def collect_weekly_summary(
     repo_dir: Path = BASE_DIR,
     days: int = 7,
@@ -238,6 +430,7 @@ def collect_weekly_summary(
             break
 
     actions_stats = _fetch_github_actions_stats(days=days, now_utc=now)
+    token_health = check_facebook_token_health(now_utc=now)
 
     return {
         "period_start": start_dt.strftime("%Y-%m-%d"),
@@ -251,6 +444,7 @@ def collect_weekly_summary(
         "reel_commits": git_stats["reel_commits"],
         "longform_commits": git_stats["longform_commits"],
         "actions_stats": actions_stats,
+        "token_health": token_health,
         "highlights": highlights,
     }
 
@@ -270,6 +464,14 @@ def format_weekly_digest(summary: Dict[str, Any]) -> Tuple[str, str]:
         f"  - Reels / Shorts commits: {summary['reel_commits']}",
         f"• 3-Min Long-Form Videos: {summary['longform_week_count']} (Archive total: {summary['longform_total_count']})",
     ]
+
+    token_health = summary.get("token_health") or {}
+    if token_health:
+        st = str(token_health.get("status") or "unknown").lower()
+        icon = "✅" if st == "valid" else ("🚨" if token_health.get("needs_alert") else "ℹ️")
+        lines.append("")
+        lines.append("🔐 Facebook Token Health:")
+        lines.append(f"• {icon} {token_health.get('summary', st)}")
 
     actions_stats = summary.get("actions_stats")
     if actions_stats:
@@ -302,12 +504,32 @@ def run_weekly_report(
     subject, body = format_weekly_digest(summary)
     print(body)
 
+    token_health = summary.get("token_health") or {}
+    token_alert_delivery: Optional[Dict[str, Any]] = None
+
     if dry_run:
         logger.info("DRY_RUN=true: Printed weekly digest without sending notifications.")
-        return {"summary": summary, "subject": subject, "body": body, "delivery": {"skipped": True, "dry_run": True}}
+        return {
+            "summary": summary,
+            "subject": subject,
+            "body": body,
+            "token_alert": {"skipped": True, "dry_run": True},
+            "delivery": {"skipped": True, "dry_run": True},
+        }
+
+    # Immediately trigger an urgent SMTP email (and Telegram mirror) if FB token is invalid/expiring <= 7 days
+    if token_health.get("needs_alert"):
+        run_url = os.getenv("RUN_URL", "").strip()
+        token_alert_delivery = notifier.send_token_expiry_alert(token_health, run_url=run_url)
 
     delivery = notifier.send_digest_notification(subject=subject, body=body)
-    return {"summary": summary, "subject": subject, "body": body, "delivery": delivery}
+    return {
+        "summary": summary,
+        "subject": subject,
+        "body": body,
+        "token_alert": token_alert_delivery,
+        "delivery": delivery,
+    }
 
 
 def main(argv: List[str] | None = None) -> int:

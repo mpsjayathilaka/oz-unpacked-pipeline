@@ -1,0 +1,138 @@
+name: Oz Unpacked Weekly Evergreen Slots
+
+on:
+  schedule:
+    # Wednesday & Friday at 00:30 UTC (11:30 AM AEDT / 10:30 AM AEST) — staggered 30m off hourly auto_posts.yml
+    - cron: "30 0 * * 3,5"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Which weekly explainer slot to run"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - "auto"
+          - "visa_wednesday"
+          - "finance_friday"
+      dry_run:
+        description: "Generate explainer card only without publishing"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: oz-unpacked-posted-news
+  cancel-in-progress: false
+
+jobs:
+  publish-evergreen-slot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install sans-serif fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Resolve run options
+        id: opts
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+            echo "slot=${{ inputs.slot }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            echo "slot=auto" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Oz Unpacked Weekly Evergreen Slot
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          DRY_RUN: ${{ steps.opts.outputs.dry_run }}
+        run: python evergreen_series.py --slot "${{ steps.opts.outputs.slot }}"
+
+      - name: Upload preview artifacts (DRY_RUN mode)
+        if: steps.opts.outputs.dry_run == 'true' && hashFiles('post_output.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: oz-unpacked-evergreen-preview-${{ github.run_number }}
+          path: |
+            post_output.png
+            post_metadata.json
+          retention-days: 7
+
+      - name: Commit and push updated posted_evergreen_posts.txt
+        if: steps.opts.outputs.dry_run != 'true'
+        run: |
+          if [ -f posted_evergreen_posts.txt ] && { ! git diff --quiet posted_evergreen_posts.txt 2>/dev/null || [ -n "$(git status --porcelain posted_evergreen_posts.txt)" ]; }; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add posted_evergreen_posts.txt
+            git commit -m "chore: record weekly evergreen explainer post [skip ci]"
+            for attempt in 1 2 3; do
+              git pull --rebase origin "${{ github.ref_name }}"
+              if git push origin "HEAD:${{ github.ref_name }}"; then
+                break
+              fi
+              echo "Push attempt $attempt failed; retrying after rebase..."
+              sleep 3
+            done
+          else
+            echo "No changes to posted_evergreen_posts.txt; skipping commit."
+          fi
+
+      - name: Send publish summary alert (Telegram / Email, optional)
+        if: success() && steps.opts.outputs.dry_run != 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
+        run: |
+          python3 notifier.py success \
+            --pipeline photo_post \
+            --metadata post_metadata.json \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Send failure alert (Telegram / Discord, optional)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f notifier.py ]; then
+            python3 notifier.py failure \
+              --workflow "${{ github.workflow }}" \
+              --metadata post_metadata.json \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            echo "notifier.py unavailable; skipping failure alert cleanly."
+          fi

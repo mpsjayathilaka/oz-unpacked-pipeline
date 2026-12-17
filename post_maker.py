@@ -27,7 +27,10 @@ from pydantic import BaseModel, Field
 
 from news_fetcher import (
     BROWSER_HEADERS,
+    apply_smart_hashtags_to_caption,
+    extract_hashtags_from_text,
     fetch_unposted_articles_rich,
+    generate_smart_hashtags,
     mark_as_posted,
     strip_source_and_credit_links,
 )
@@ -163,10 +166,16 @@ class EditorialPostPayload(BaseModel):
             "(1) strong opening headline line, "
             "(2) full story details rewritten accurately from full_text in 3-5 short scannable "
             "paragraphs plus 2-4 bullet key facts (dates, locations, figures, official responses—no invented details), "
-            "(3) a brief discussion question to invite comments, and "
-            "(4) 4-6 relevant Australian hashtags. "
-            "STRICTLY NO URLs, NO links, NO 'Source:' or 'Credit:' text."
+            "(3) a brief discussion question to invite comments. "
+            "Do NOT append hashtag blocks or any URLs/links/'Source:'/'Credit:' text."
         )
+    )
+    topic_hashtags: List[str] = Field(
+        default_factory=list,
+        description=(
+            "2 to 3 specific topic hashtags (e.g. ['#RBACashRate', '#MortgageRates'] or "
+            "['#SkilledVisa', '#WorkRights']). NEVER include publisher names like #ABCNews or #SBSNews."
+        ),
     )
 
 
@@ -336,9 +345,28 @@ def _normalize_post_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Di
         except (TypeError, ValueError):
             data["relevance_score"] = 7
 
-    # Strictly strip any URLs, credit links, or 'Source:' lines from the Facebook caption
-    caption = strip_source_and_credit_links(data.get("fb_post_caption") or "")
-    data["fb_post_caption"] = caption
+    # Strictly strip any URLs, credit links, or 'Source:' lines and attach 4-5 rotated Smart Hashtags
+    raw_caption = str(data.get("fb_post_caption") or "")
+    gemini_topic_tags = list(data.get("topic_hashtags") or []) + extract_hashtags_from_text(raw_caption)
+    story_context_text = " ".join(
+        [
+            str(article.get("title") or ""),
+            str(article.get("summary") or ""),
+            hook_headline,
+            data["deck"],
+            raw_caption[:600],
+        ]
+    )
+    smart_tags = generate_smart_hashtags(
+        category=category,
+        story_text=story_context_text,
+        topic_tags=gemini_topic_tags,
+        posted_file=POSTED_FILE,
+        min_tags=4,
+        max_tags=5,
+    )
+    data["hashtags"] = smart_tags
+    data["fb_post_caption"] = apply_smart_hashtags_to_caption(raw_caption, smart_tags)
 
     return data
 
@@ -394,10 +422,12 @@ STRICT GUIDELINES:
    - Include a "Key Facts:" section with 2 to 4 concise bullet points (`• ...`) highlighting
      real dates, locations, figures, or official statements from the article.
    - Add a brief, engaging discussion question inviting Aussie readers to comment.
-   - End with 4–6 relevant hashtags (#OzUnpacked #AustraliaNews etc.).
    - CRITICAL: NEVER include any URLs, website links, credit links, publisher names as "Source:",
      or "Credit:" lines anywhere in `fb_post_caption`.
    - Use clean plain text with line breaks (no Markdown asterisks `**` or `##`).
+8. `topic_hashtags`: Provide 2 to 3 specific topic hashtags tied to this story (e.g.
+   `["#RBACashRate", "#MortgageRates"]` or `["#SkilledVisa", "#MigrationRules"]`).
+   NEVER include publisher/source names like `#ABCNews` or `#SBSNews`.
 """.strip()
 
     interaction = None

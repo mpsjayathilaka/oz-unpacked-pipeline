@@ -28,7 +28,7 @@ export const OzLongformComposition: React.FC<OzLongformProps> = ({
   dateLabel,
 }) => {
   const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames } = useVideoConfig();
   const theme = getThemePalette(theme_accent || "teal");
 
   const safeScenes = scenes || [];
@@ -38,6 +38,29 @@ export const OzLongformComposition: React.FC<OzLongformProps> = ({
     sceneStarts.push(cursor);
     cursor += safeScenes[i].durationInFrames - (i < safeScenes.length - 1 ? LONGFORM_TRANSITION_FRAMES : 0);
   }
+
+  const speechSegments = React.useMemo(() => {
+    const raw: Array<{ start: number; end: number }> = [];
+    for (let i = 0; i < safeScenes.length; i++) {
+      const baseSec = sceneStarts[i] / fps;
+      for (const w of safeScenes[i].wordTimings || []) {
+        raw.push({
+          start: Math.max(0, baseSec + w.start),
+          end: Math.max(baseSec + w.start + 0.08, baseSec + w.end),
+        });
+      }
+    }
+    raw.sort((a, b) => a.start - b.start);
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const seg of raw) {
+      if (merged.length > 0 && seg.start - merged[merged.length - 1].end <= 0.45) {
+        merged[merged.length - 1].end = Math.max(merged[merged.length - 1].end, seg.end);
+      } else {
+        merged.push({ ...seg });
+      }
+    }
+    return merged;
+  }, [safeScenes, sceneStarts, fps]);
 
   let activeIdx = 0;
   for (let i = 0; i < sceneStarts.length; i++) {
@@ -66,14 +89,34 @@ export const OzLongformComposition: React.FC<OzLongformProps> = ({
         }}
       />
 
-      {/* Low-Volume Ambient BGM Bed (~7% / -24dB) */}
+      {/* Voice-Reactive Ambient BGM Bed (ducks smoothly to 4% during narration, swells gently to 10.5% during chapter pauses) */}
       {bgmFile && (
         <Audio
           src={staticFile(bgmFile)}
           volume={(f) => {
             const fadeIn = interpolate(f, [0, 20], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
             const fadeOut = interpolate(f, [Math.max(0, durationInFrames - 25), durationInFrames], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-            return 0.075 * fadeIn * fadeOut;
+            const tSec = f / fps;
+            const duckVol = 0.04;
+            const idleVol = 0.105;
+            let duckDepth = speechSegments.length === 0 ? 1 : 0;
+            const attack = 0.18;
+            const release = 0.38;
+            for (const seg of speechSegments) {
+              if (tSec >= seg.start && tSec <= seg.end) {
+                duckDepth = 1;
+                break;
+              }
+              if (tSec >= seg.start - attack && tSec < seg.start) {
+                const u = (tSec - (seg.start - attack)) / attack;
+                duckDepth = Math.max(duckDepth, u * u * (3 - 2 * u));
+              } else if (tSec > seg.end && tSec <= seg.end + release) {
+                const u = 1 - (tSec - seg.end) / release;
+                duckDepth = Math.max(duckDepth, u * u * (3 - 2 * u));
+              }
+            }
+            const targetVol = idleVol - (idleVol - duckVol) * duckDepth;
+            return targetVol * fadeIn * fadeOut;
           }}
         />
       )}
