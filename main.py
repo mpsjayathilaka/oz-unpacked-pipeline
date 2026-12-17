@@ -17,6 +17,7 @@ from news_fetcher import (
     load_platform_posted_urls,
     mark_as_posted,
     mark_platform_posted,
+    strip_source_and_credit_links,
 )
 from uploader_fb import upload_facebook_reel
 from uploader_yt import upload_youtube_short
@@ -93,8 +94,10 @@ def run_pipeline() -> int:
         logger.info("No new unposted articles found. Exiting cleanly.")
         return 0
 
-    # 2. Generate AI infographic script & social metadata via Gemini
+    # 2. Generate AI infographic script & social metadata via Gemini (strip any source/credit links)
     script_payload = generate_infographic_content(article)
+    script_payload["fb_caption"] = strip_source_and_credit_links(script_payload.get("fb_caption") or "")
+    script_payload["yt_description"] = strip_source_and_credit_links(script_payload.get("yt_description") or "")
 
     metadata_dump = {
         "article": article,

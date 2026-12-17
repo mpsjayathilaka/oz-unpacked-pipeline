@@ -29,6 +29,7 @@ from news_fetcher import (
     BROWSER_HEADERS,
     fetch_unposted_articles_rich,
     mark_as_posted,
+    strip_source_and_credit_links,
 )
 from uploader_fb import FacebookPublishingBlockedError, publish_photo_post
 
@@ -54,17 +55,62 @@ PHOTO_HEIGHT = 780  # Top ~58% photo zone
 MARGIN_X = 56
 CONTENT_WIDTH = CARD_WIDTH - (MARGIN_X * 2)
 
-# Oz Unpacked Editorial Brand Palette
+# Oz Unpacked Editorial Brand Palette & Category Themes
 BG_NAVY = (15, 23, 42)          # #0F172A
 BG_TOP_ALT = (23, 37, 66)       # #172542
 SURFACE_SLATE = (30, 41, 59)    # #1E293B
 DIVIDER_SLATE = (51, 65, 85)    # #334155
 ACCENT_TEAL = (20, 184, 166)    # #14B8A6
 ACCENT_AMBER = (245, 158, 11)   # #F59E0B
-BREAKING_RED = (220, 38, 38)    # #DC2626
+BREAKING_RED = (229, 9, 20)     # #E50914
 TEXT_WHITE = (248, 250, 252)    # #F8FAFC
 TEXT_DECK = (203, 213, 225)     # #CBD5E1
 TEXT_MUTED = (148, 163, 184)    # #94A3B8
+
+VALID_POST_CATEGORIES = ("BREAKING", "FINANCE", "VISA_LAW", "WEATHER", "AUSTRALIA")
+
+CATEGORY_STYLES: Dict[str, Dict[str, Any]] = {
+    "BREAKING": {
+        "label": "BREAKING",
+        "badge_bg": (229, 9, 20),       # #E50914 broadcast red
+        "badge_fg": (255, 255, 255),
+        "badge_border": (255, 110, 118),
+        "accent": (229, 9, 20),
+        "highlight": (251, 191, 36),    # warm gold for contrast on dark navy
+    },
+    "FINANCE": {
+        "label": "FINANCE",
+        "badge_bg": (212, 175, 55),     # #D4AF37 rich gold
+        "badge_fg": (15, 23, 42),
+        "badge_border": (245, 219, 128),
+        "accent": (212, 175, 55),
+        "highlight": (212, 175, 55),
+    },
+    "VISA_LAW": {
+        "label": "VISA & LAW",
+        "badge_bg": (37, 99, 235),      # #2563EB royal blue
+        "badge_fg": (255, 255, 255),
+        "badge_border": (96, 165, 250),
+        "accent": (37, 99, 235),
+        "highlight": (96, 165, 250),    # high-contrast sky blue on dark navy
+    },
+    "WEATHER": {
+        "label": "WEATHER",
+        "badge_bg": (245, 158, 11),     # #F59E0B amber/orange
+        "badge_fg": (15, 23, 42),
+        "badge_border": (253, 211, 77),
+        "accent": (245, 158, 11),
+        "highlight": (245, 158, 11),
+    },
+    "AUSTRALIA": {
+        "label": "AUSTRALIA",
+        "badge_bg": (51, 65, 85),       # #334155 dark slate
+        "badge_fg": (247, 231, 206),    # #F7E7CE champagne
+        "badge_border": (247, 231, 206),
+        "accent": (247, 231, 206),
+        "highlight": (247, 231, 206),
+    },
+}
 
 FONT_BOLD_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -88,23 +134,28 @@ FONT_REGULAR_CANDIDATES = [
 
 
 class EditorialPostPayload(BaseModel):
-    category_tag: str = Field(
+    category: str = Field(
         description=(
-            "Short uppercase category pill label (e.g. 'BREAKING NEWS', "
-            "'COST OF LIVING', 'AUS POLITICS', 'WEATHER', 'SPORT', 'AUS NEWS')."
+            "Strictly ONE of: 'BREAKING', 'FINANCE', 'VISA_LAW', 'WEATHER', or 'AUSTRALIA'."
         )
     )
-    headline: str = Field(
-        description="Punchy, high-impact editorial card headline (strictly max 14 words)."
+    relevance_score: int = Field(
+        default=7,
+        description="Everyday Australian relevance score from 1 to 10.",
+    )
+    hook_headline: str = Field(
+        description=(
+            "Punchy, scroll-stopping 6 to 8 word hook headline for the editorial image card itself."
+        )
     )
     highlight_phrase: str = Field(
         description=(
-            "2 to 4 EXACT consecutive words that appear verbatim inside `headline` "
-            "to highlight in amber (#F59E0B) for visual punch."
+            "2 to 3 EXACT consecutive words that appear verbatim inside `hook_headline` "
+            "to accent in the category's highlight color for visual punch."
         )
     )
     deck: str = Field(
-        description="Crisp 1 to 2 line summary subtitle for the card (strictly max 22 words)."
+        description="Crisp 1 to 2 line explanatory subtitle for the card (strictly max 18 words)."
     )
     fb_post_caption: str = Field(
         description=(
@@ -113,7 +164,8 @@ class EditorialPostPayload(BaseModel):
             "(2) full story details rewritten accurately from full_text in 3-5 short scannable "
             "paragraphs plus 2-4 bullet key facts (dates, locations, figures, official responses—no invented details), "
             "(3) a brief discussion question to invite comments, and "
-            "(4) relevant Australian hashtags + explicit Source credit and article URL."
+            "(4) 4-6 relevant Australian hashtags. "
+            "STRICTLY NO URLs, NO links, NO 'Source:' or 'Credit:' text."
         )
     )
 
@@ -192,38 +244,101 @@ def _find_highlight_span(headline_words: List[str], highlight_phrase: str) -> Tu
     return -1, -1
 
 
+def normalize_post_category(raw_category: Any, fallback_text: str = "") -> str:
+    """
+    Map any raw model category/tag strictly into one of the 5 brand categories:
+    BREAKING, FINANCE, VISA_LAW, WEATHER, or AUSTRALIA.
+    """
+    raw = re.sub(r"[^A-Z0-9_]+", "_", str(raw_category or "").strip().upper()).strip("_")
+    if raw in VALID_POST_CATEGORIES:
+        return raw
+
+    aliases = {
+        "BREAKING_NEWS": "BREAKING",
+        "URGENT": "BREAKING",
+        "ALERT": "BREAKING",
+        "EMERGENCY": "BREAKING",
+        "COST_OF_LIVING": "FINANCE",
+        "ECONOMY": "FINANCE",
+        "MONEY": "FINANCE",
+        "HOUSING": "FINANCE",
+        "PROPERTY": "FINANCE",
+        "TAX": "FINANCE",
+        "SUPER": "FINANCE",
+        "VISA": "VISA_LAW",
+        "MIGRATION": "VISA_LAW",
+        "IMMIGRATION": "VISA_LAW",
+        "LAW": "VISA_LAW",
+        "LAWS": "VISA_LAW",
+        "LAWS_FINES": "VISA_LAW",
+        "COURT": "VISA_LAW",
+        "POLICE": "VISA_LAW",
+        "CRIME": "VISA_LAW",
+        "VISA_AND_LAW": "VISA_LAW",
+        "STORM": "WEATHER",
+        "FLOOD": "WEATHER",
+        "BUSHFIRE": "WEATHER",
+        "CYCLONE": "WEATHER",
+        "CLIMATE": "WEATHER",
+        "AUS_NEWS": "AUSTRALIA",
+        "AUS_POLITICS": "AUSTRALIA",
+        "NATIONAL": "AUSTRALIA",
+    }
+    if raw in aliases:
+        return aliases[raw]
+
+    probe = f"{raw} {fallback_text}".upper()
+    if any(k in probe for k in ("BREAKING", "URGENT", "EMERGENCY", "EVACUAT")):
+        return "BREAKING"
+    if any(k in probe for k in ("VISA", "MIGRAT", "IMMIGRAT", "CITIZEN", "FINE", "PENALT", "COURT", "LAW", "LEGAL", "BAN")):
+        return "VISA_LAW"
+    if any(k in probe for k in ("RBA", "INTEREST RATE", "INFLATION", "MORTGAGE", "COST OF LIVING", "SUPERANNUATION", "TAX", "GROCER", "RENT", "ENERGY BILL")):
+        return "FINANCE"
+    if any(k in probe for k in ("WEATHER", "CYCLONE", "FLOOD", "STORM", "HEATWAVE", "BUSHFIRE", "BOM ", "RAINFALL")):
+        return "WEATHER"
+    return "AUSTRALIA"
+
+
 def _normalize_post_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Dict[str, Any]:
-    """Enforce editorial constraints, valid highlight phrase, and source attribution."""
-    tag = re.sub(r"\s+", " ", str(data.get("category_tag") or "AUS NEWS").strip()).upper()
-    if len(tag) > 22:
-        tag = " ".join(tag.split()[:3])[:22].strip()
-    data["category_tag"] = tag or "AUS NEWS"
+    """Enforce editorial constraints, brand category, 6-8 word card hook, and zero source links."""
+    category = normalize_post_category(
+        data.get("category") or data.get("category_tag"),
+        fallback_text=str(article.get("title") or ""),
+    )
+    style = CATEGORY_STYLES[category]
+    data["category"] = category
+    data["category_tag"] = style["label"]
 
-    headline = _clamp_words(data.get("headline") or article.get("title", ""), 14)
-    data["headline"] = headline
+    raw_hook = data.get("hook_headline") or data.get("headline") or article.get("title", "")
+    hook_headline = _clamp_words(raw_hook, 8)
+    data["hook_headline"] = hook_headline
+    data["headline"] = hook_headline
 
-    # Verify highlight_phrase appears verbatim in headline (case-insensitive); fallback cleanly
-    h_words = headline.split()
+    # Verify highlight_phrase appears verbatim in hook_headline (case-insensitive); fallback cleanly
+    h_words = hook_headline.split()
     highlight = str(data.get("highlight_phrase") or "").strip()
     span = _find_highlight_span(h_words, highlight)
     if span == (-1, -1) and len(h_words) >= 3:
-        # Pick a strong 2-3 word consecutive slice from the middle/end of the headline
         start = min(max(1, len(h_words) // 2 - 1), len(h_words) - 2)
         end = min(start + 3, len(h_words))
         highlight = " ".join(h_words[start:end])
     data["highlight_phrase"] = highlight
 
-    data["deck"] = _clamp_words(data.get("deck") or article.get("summary", ""), 22)
+    data["deck"] = _clamp_words(data.get("deck") or article.get("summary", ""), 18)
 
-    source_name = str(article.get("source_name") or article.get("source") or "Australian News")
-    article_url = str(article.get("link") or "").strip()
-    caption = str(data.get("fb_post_caption") or "").strip()
+    # Preserve Smart News Scoring score if present on the article; otherwise clamp Gemini's score
+    art_score = article.get("relevance_score")
+    if isinstance(art_score, (int, float)) and 1 <= int(art_score) <= 10:
+        data["relevance_score"] = int(art_score)
+    else:
+        try:
+            data["relevance_score"] = max(1, min(10, int(data.get("relevance_score", 7))))
+        except (TypeError, ValueError):
+            data["relevance_score"] = 7
 
-    if source_name.lower() not in caption.lower():
-        caption = f"{caption}\n\nSource: {source_name}"
-    if article_url and article_url not in caption:
-        caption = f"{caption}\n{article_url}"
-    data["fb_post_caption"] = caption.strip()
+    # Strictly strip any URLs, credit links, or 'Source:' lines from the Facebook caption
+    caption = strip_source_and_credit_links(data.get("fb_post_caption") or "")
+    data["fb_post_caption"] = caption
 
     return data
 
@@ -242,7 +357,6 @@ def generate_editorial_post_content(article: Dict[str, Any]) -> Dict[str, Any]:
     if FALLBACK_GEMINI_MODEL not in candidate_models:
         candidate_models.append(FALLBACK_GEMINI_MODEL)
 
-    source_name = article.get("source_name") or article.get("source") or "Australian News"
     date_str = article.get("date_str") or ""
     full_text = article.get("full_text") or article.get("summary") or ""
 
@@ -253,34 +367,37 @@ trustworthy, modern Australian news brand on Facebook.
 Write a high-impact 4:5 editorial news graphic card and a complete, original,
 deeply informative Facebook post caption based strictly on the article below.
 
-PUBLISHER: {source_name}
 DATE: {date_str}
 HEADLINE: {article.get("title", "")}
-URL: {article.get("link", "")}
 FULL ARTICLE TEXT:
 {full_text}
 
 STRICT GUIDELINES:
 1. Factual accuracy ONLY: Use strictly the facts, figures, dates, locations, quotes,
    and official responses present in the article text above. NEVER invent details.
-2. `category_tag`: Short uppercase pill label (1–3 words, e.g. "BREAKING NEWS",
-   "COST OF LIVING", "AUS POLITICS", "WEATHER", "SPORT", "AUS NEWS"). Use "BREAKING NEWS"
-   only for genuinely urgent/breaking incidents.
-3. `headline`: Punchy, newspaper-front-page style card headline (strictly max 14 words).
-4. `highlight_phrase`: Pick 2 to 4 EXACT consecutive words from `headline` that carry
-   the biggest impact—they will be accented in amber (#F59E0B). Must match verbatim!
-5. `deck`: Crisp 1 to 2 line explanatory subtitle for the graphic card (strictly max 22 words).
-6. `fb_post_caption`: Write a complete, original, well-structured Facebook post:
+2. `category`: Classify this story into STRICTLY ONE of:
+   - "BREAKING" (urgent breaking news, emergencies, major shock announcements)
+   - "FINANCE" (cost of living, RBA rates, mortgages, housing, tax, super, energy bills, wages)
+   - "VISA_LAW" (visas, migration, citizenship, new laws, road fines, court rulings, regulations)
+   - "WEATHER" (storms, cyclones, floods, heatwaves, bushfires, BOM warnings)
+   - "AUSTRALIA" (general national Australian news, politics, health, sport, society)
+3. `relevance_score`: Rate relevance to everyday Australian life from 1 to 10.
+4. `hook_headline`: Write a punchy, scroll-stopping **6 to 8 word** hook headline for the
+   image card itself (never more than 8 words; make it bold, urgent, and clear on mobile).
+5. `highlight_phrase`: Pick 2 to 3 EXACT consecutive words from `hook_headline` that carry
+   the biggest impact—they will be highlighted in the category accent color. Must match verbatim!
+6. `deck`: Crisp 1 to 2 line explanatory subtitle for the graphic card (strictly max 18 words).
+7. `fb_post_caption`: Write a complete, original, well-structured Facebook post:
    - Start with a strong opening headline line (plain text, punchy, no markdown `#` or `**`).
-   - Follow with the FULL story details rewritten originally in 3 to 5 short, scannable
-     paragraphs so Facebook readers get the complete story without leaving the feed.
+   - Follow with the FULL informative story details rewritten originally in 3 to 5 short, scannable
+     paragraphs so Facebook readers get complete context directly in the feed.
    - Include a "Key Facts:" section with 2 to 4 concise bullet points (`• ...`) highlighting
      real dates, locations, figures, or official statements from the article.
    - Add a brief, engaging discussion question inviting Aussie readers to comment.
-   - End with 4–6 relevant hashtags (#OzUnpacked #AustraliaNews etc.) and explicit attribution:
-     `Source: {source_name}` followed by `{article.get("link", "")}`.
-   - Use clean plain text with line breaks (no Markdown asterisks `**` or `##` since Facebook
-     renders them literally).
+   - End with 4–6 relevant hashtags (#OzUnpacked #AustraliaNews etc.).
+   - CRITICAL: NEVER include any URLs, website links, credit links, publisher names as "Source:",
+     or "Credit:" lines anywhere in `fb_post_caption`.
+   - Use clean plain text with line breaks (no Markdown asterisks `**` or `##`).
 """.strip()
 
     interaction = None
@@ -364,9 +481,10 @@ STRICT GUIDELINES:
     payload = _normalize_post_payload(parsed.model_dump(), article)
 
     logger.info(
-        "Generated editorial copy: tag='%s', headline='%s', highlight='%s', caption_chars=%d",
-        payload["category_tag"],
-        payload["headline"],
+        "Generated editorial copy: category='%s', score=%s/10, hook='%s', highlight='%s', caption_chars=%d",
+        payload["category"],
+        payload["relevance_score"],
+        payload["hook_headline"],
         payload["highlight_phrase"],
         len(payload["fb_post_caption"]),
     )
@@ -619,12 +737,12 @@ def _fit_editorial_typography(
     """
     accent_plus_gaps = 8 + 24 + 22  # teal bar + bar-to-headline + headline-to-deck
 
-    for h_size in range(66, 40, -2):
+    for h_size in range(76, 44, -2):
         h_font = _load_font(h_size, bold=True)
         h_lines = _wrap_words_indexed(draw, headline_words, h_font, max_width)
-        if len(h_lines) > 4:
+        if len(h_lines) > 3:
             continue
-        h_lh = int(h_size * 1.15)
+        h_lh = int(h_size * 1.14)
         h_block = len(h_lines) * h_lh
 
         for d_size in (32, 30, 28, 26, 24):
@@ -670,11 +788,19 @@ def render_editorial_card(
     canvas.paste(top_zone, (0, 0), top_zone)
     draw = ImageDraw.Draw(canvas)
 
+    category = normalize_post_category(
+        payload.get("category") or payload.get("category_tag"),
+        fallback_text=str(payload.get("hook_headline") or payload.get("headline") or ""),
+    )
+    style = CATEGORY_STYLES[category]
+    accent_rgb = style["accent"]
+    highlight_rgb = style["highlight"]
+
     # --- TOP BAR (padding 56px, y = 46px) ---
     top_y = 46
     pill_h = 58
 
-    # Left: Dark frosted "OZ UNPACKED" brand pill with teal dot
+    # Left: Dark frosted "OZ UNPACKED" brand pill with category-synced accent dot
     brand_font = _load_font(25, bold=True)
     brand_label = "OZ UNPACKED"
     b_bbox = draw.textbbox((0, 0), brand_label, font=brand_font)
@@ -685,8 +811,8 @@ def render_editorial_card(
     draw.rounded_rectangle(
         [(MARGIN_X, top_y), (MARGIN_X + brand_w, top_y + pill_h)],
         radius=pill_h // 2,
-        fill=(15, 23, 42, 224),
-        outline=(20, 184, 166, 215),
+        fill=(15, 23, 42, 228),
+        outline=accent_rgb + (225,),
         width=2,
     )
     dot_r = 7
@@ -694,7 +820,7 @@ def render_editorial_card(
     dot_cy = top_y + pill_h // 2
     draw.ellipse(
         [(dot_cx - dot_r, dot_cy - dot_r), (dot_cx + dot_r, dot_cy + dot_r)],
-        fill=ACCENT_TEAL + (255,),
+        fill=accent_rgb + (255,),
     )
     draw.text(
         (dot_cx + dot_r + 14, top_y + (pill_h - b_text_h) // 2 - b_bbox[1]),
@@ -703,11 +829,11 @@ def render_editorial_card(
         fill=TEXT_WHITE + (255,),
     )
 
-    # Right: Category tag pill (red/crimson for breaking news, amber otherwise)
-    cat_label = str(payload.get("category_tag") or "AUS NEWS").upper()
-    is_breaking = any(kw in cat_label for kw in ("BREAKING", "URGENT", "ALERT", "EMERGENCY"))
-    cat_bg = BREAKING_RED + (245,) if is_breaking else ACCENT_AMBER + (248,)
-    cat_fg = TEXT_WHITE + (255,) if is_breaking else BG_NAVY + (255,)
+    # Right: Category-themed badge pill (BREAKING red, FINANCE gold, VISA_LAW royal blue, WEATHER amber, AUSTRALIA slate/champagne)
+    cat_label = style["label"]
+    cat_bg = style["badge_bg"] + (248,)
+    cat_fg = style["badge_fg"] + (255,)
+    cat_border = style["badge_border"] + (235,)
 
     cat_font = _load_font(24, bold=True)
     c_bbox = draw.textbbox((0, 0), cat_label, font=cat_font)
@@ -720,6 +846,8 @@ def render_editorial_card(
         [(cat_x0, top_y), (CARD_WIDTH - MARGIN_X, top_y + pill_h)],
         radius=pill_h // 2,
         fill=cat_bg,
+        outline=cat_border,
+        width=2,
     )
     draw.text(
         (cat_x0 + 24, top_y + (pill_h - c_text_h) // 2 - c_bbox[1]),
@@ -733,7 +861,7 @@ def render_editorial_card(
     divider_y = 1226
     zone_avail_h = (divider_y - 24) - zone_top
 
-    headline = str(payload.get("headline") or "").strip()
+    headline = str(payload.get("hook_headline") or payload.get("headline") or "").strip()
     highlight_phrase = str(payload.get("highlight_phrase") or "").strip()
     deck = str(payload.get("deck") or "").strip()
 
@@ -752,21 +880,21 @@ def render_editorial_card(
     # Anchor smoothly in the lower editorial zone with slight downward magazine weight
     y_cursor = zone_top + max(0, int((zone_avail_h - total_block_h) * 0.55))
 
-    # Horizontal teal accent bar
+    # Horizontal category-themed accent bar
     draw.rounded_rectangle(
-        [(MARGIN_X, y_cursor), (MARGIN_X + 98, y_cursor + 8)],
+        [(MARGIN_X, y_cursor), (MARGIN_X + 108, y_cursor + 8)],
         radius=4,
-        fill=ACCENT_TEAL + (255,),
+        fill=accent_rgb + (255,),
     )
     y_cursor += 8 + 24
 
-    # Render headline word-by-word with amber highlight_phrase
+    # Render hook headline word-by-word with category highlight_phrase
     space_w = draw.textlength(" ", font=h_font)
     for line in h_lines:
         x_cursor = float(MARGIN_X)
         for pos, (word_idx, word_str) in enumerate(line):
             is_highlighted = hl_start <= word_idx < hl_end
-            fill_color = ACCENT_AMBER + (255,) if is_highlighted else TEXT_WHITE + (255,)
+            fill_color = highlight_rgb + (255,) if is_highlighted else TEXT_WHITE + (255,)
             draw.text((x_cursor, y_cursor), word_str, font=h_font, fill=fill_color)
             x_cursor += draw.textlength(word_str, font=h_font)
             if pos < len(line) - 1:
@@ -780,42 +908,29 @@ def render_editorial_card(
         draw.text((MARGIN_X, y_cursor), line, font=d_font, fill=TEXT_DECK + (255,))
         y_cursor += d_lh
 
-    # --- FOOTER RULE & ATTRIBUTION ROW ---
+    # --- FOOTER RULE & BRAND ROW (clean, no source/credit links) ---
     draw.rectangle(
         [(MARGIN_X, divider_y), (CARD_WIDTH - MARGIN_X, divider_y + 2)],
         fill=DIVIDER_SLATE + (255,),
     )
 
-    source_name = str(article.get("source_name") or article.get("source") or "Australian News")
     date_str = str(article.get("date_str") or "")
 
     cta_font = _load_font(25, bold=True)
     meta_font = _load_font(23, bold=True)
-    credit_font = _load_font(19, bold=False)
 
     cta_text = "Full details in caption ↓"
-    draw.text((MARGIN_X, divider_y + 26), cta_text, font=cta_font, fill=ACCENT_TEAL + (255,))
+    draw.text((MARGIN_X, divider_y + 34), cta_text, font=cta_font, fill=highlight_rgb + (255,))
 
-    right_primary = f"{source_name}  •  {date_str}" if date_str else source_name
+    right_primary = f"OZ UNPACKED  •  {date_str}" if date_str else "OZ UNPACKED"
     rp_bbox = draw.textbbox((0, 0), right_primary, font=meta_font)
     rp_w = rp_bbox[2] - rp_bbox[0]
     draw.text(
-        (CARD_WIDTH - MARGIN_X - rp_w, divider_y + 22),
+        (CARD_WIDTH - MARGIN_X - rp_w, divider_y + 35),
         right_primary,
         font=meta_font,
         fill=TEXT_MUTED + (255,),
     )
-
-    if photo_used:
-        credit_text = f"Photo: {source_name}"
-        cr_bbox = draw.textbbox((0, 0), credit_text, font=credit_font)
-        cr_w = cr_bbox[2] - cr_bbox[0]
-        draw.text(
-            (CARD_WIDTH - MARGIN_X - cr_w, divider_y + 56),
-            credit_text,
-            font=credit_font,
-            fill=(100, 116, 139, 255),
-        )
 
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -829,7 +944,7 @@ def render_editorial_card(
     return out_file, photo_used
 
 
-DEFAULT_MAX_POSTS_PER_RUN = 2
+DEFAULT_MAX_POSTS_PER_RUN = 1
 
 
 def _get_max_posts_per_run(override: Optional[int] = None) -> int:
@@ -922,6 +1037,8 @@ def run_post_pipeline(
                     "date_str": article.get("date_str", ""),
                     "image_url": article.get("image_url", ""),
                     "full_text_chars": len(article.get("full_text", "")),
+                    "relevance_score": payload.get("relevance_score", article.get("relevance_score")),
+                    "relevance_reason": article.get("relevance_reason", ""),
                 },
                 "photo_used": photo_used,
                 "output_image": str(out_path),
@@ -954,9 +1071,9 @@ def run_post_pipeline(
             processed_posts.append(item_record)
             published_posts.append(
                 {
-                    "headline": payload.get("headline") or article.get("title", ""),
-                    "source_name": article.get("source_name", article.get("source", "")),
-                    "link": article.get("link", ""),
+                    "category": payload.get("category", "AUSTRALIA"),
+                    "relevance_score": payload.get("relevance_score", article.get("relevance_score")),
+                    "headline": payload.get("hook_headline") or payload.get("headline") or article.get("title", ""),
                     "photo_id": fb_res.get("photo_id"),
                     "post_id": fb_res.get("post_id"),
                 }

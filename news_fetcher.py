@@ -11,8 +11,11 @@ and the rich article/image extractor for Editorial Photo Posts
 from __future__ import annotations
 
 import html
+import json
 import logging
+import os
 import re
+import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -758,12 +761,14 @@ def _find_latest_unposted_entry(
                 or ""
             )
             published = (entry.get("published") or entry.get("updated") or "").strip()
+            pub_ts = _parse_published_ts(published)
 
             article = {
                 "title": title,
                 "summary": summary,
                 "link": link,
                 "published": published,
+                "published_ts": pub_ts,
                 "source": source_name,
                 "source_name": source_name,
                 "date_str": format_article_date(published),
@@ -919,6 +924,7 @@ def _find_unposted_entries(
                 "summary": summary,
                 "link": link,
                 "published": published,
+                "published_ts": pub_ts,
                 "source": source_name,
                 "source_name": source_name,
                 "date_str": format_article_date(published),
@@ -979,37 +985,280 @@ def _find_unposted_entries(
     return selected
 
 
+DEFAULT_SCORING_POOL_SIZE = 5
+SCORING_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+SCORING_FALLBACK_MODEL = "gemini-4-hydrogen"
+_SCORING_CACHE: Dict[Tuple[Tuple[str, str], ...], Dict[int, Tuple[int, str]]] = {}
+
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_SOURCE_LINE_RE = re.compile(
+    r"^\s*[-•*👉📰🔗📸📷]*\s*(?:news\s+|photo\s+|image\s+|video\s+|article\s+)?"
+    r"(?:source|sources|credit|credits|via|read\s+more|full\s+(?:story|article)|original\s+article)\s*[:\-–—].*$",
+    re.IGNORECASE,
+)
+_INLINE_SOURCE_RE = re.compile(
+    r"\s*(?:\(\s*(?:source|credit|via)\s*[:\-–—][^)]*\)|(?:source|credit)\s*[:\-–—][^\n#]+)",
+    re.IGNORECASE,
+)
+
+
+def strip_source_and_credit_links(text: str) -> str:
+    """
+    Remove all URLs, credit links, and 'Source:' / 'Credit:' attribution lines or
+    inline snippets from Facebook/YouTube captions and descriptions while keeping
+    paragraphs, bullet points, and hashtags intact.
+    """
+    if not text:
+        return ""
+
+    cleaned_lines: List[str] = []
+    for raw_line in str(text).replace("\r\n", "\n").splitlines():
+        line = raw_line.strip()
+        if not line:
+            cleaned_lines.append("")
+            continue
+        if _SOURCE_LINE_RE.match(line):
+            continue
+        # Convert markdown links to plain anchor text (unless anchor itself is a URL/source)
+        line = _MARKDOWN_LINK_RE.sub(lambda m: "" if _URL_RE.search(m.group(1)) else m.group(1), line)
+        line = _INLINE_SOURCE_RE.sub("", line)
+        line = _URL_RE.sub("", line)
+        # Clean leftover empty brackets or trailing punctuation artifacts from removed URLs
+        line = re.sub(r"\(\s*\)|\[\s*\]", "", line)
+        line = re.sub(r"[ \t]{2,}", " ", line).strip()
+        line = re.sub(r"\s*[-–—|]+\s*$", "", line).strip()
+        if not line:
+            continue
+        if _SOURCE_LINE_RE.match(line):
+            continue
+        cleaned_lines.append(line)
+
+    result = "\n".join(cleaned_lines)
+    result = re.sub(r"\n{3,}", "\n\n", result).strip()
+    return result
+
+
+def _call_gemini_news_scorer(
+    candidates: List[Dict[str, Any]],
+) -> Dict[int, Tuple[int, str]]:
+    """
+    Lightweight Gemini call scoring up to 5 candidate articles (1-10) on relevance
+    to everyday Australian life. Returns {index: (score_1_to_10, short_reason)}.
+    """
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY not configured for smart news scoring.")
+
+    from google import genai
+    from google.genai import types
+    from pydantic import BaseModel, Field
+
+    class ScoredCandidate(BaseModel):
+        index: int = Field(description="0-based index of the candidate article.")
+        score: int = Field(description="Relevance score from 1 (lowest) to 10 (highest).")
+        reason: str = Field(description="Short 3-8 word scoring reason.")
+
+    class CandidateScoreBatch(BaseModel):
+        scores: List[ScoredCandidate] = Field(description="Score entry for each candidate article.")
+
+    items_text = []
+    for idx, art in enumerate(candidates):
+        summary_short = re.sub(r"\s+", " ", str(art.get("summary") or ""))[:220]
+        items_text.append(
+            f"[{idx}] Title: {art.get('title', '')}\n"
+            f"    Summary: {summary_short}"
+        )
+
+    prompt = (
+        "You are the news editor for 'Oz Unpacked', an Australian everyday-life news channel.\n"
+        "Score each candidate article from 1 to 10 based on how relevant and impactful it is "
+        "to everyday people living in Australia right now.\n\n"
+        "SCORING RUBRIC:\n"
+        "- 9-10 (Highest): Major Cost of Living / grocery / energy / rent shocks, RBA Interest Rates, "
+        "Australian Visa / Migration / Citizenship rule changes, new Australian Laws / Fines / Taxes, "
+        "Severe Australian Weather / Bushfire / Flood / Cyclone alerts, or major national Breaking News.\n"
+        "- 7-8 (High): Practical Australian housing, transport, Medicare/health, scams/consumer rights, "
+        "jobs/wages, or major federal/state policy directly affecting Australians.\n"
+        "- 4-6 (Medium): Routine Australian state politics, general business, major Aussie sports.\n"
+        "- 1-3 (Low): Foreign political/regional stories with minimal direct impact on everyday Australians, "
+        "niche local trivia, celebrity/entertainment filler.\n\n"
+        "CANDIDATES:\n"
+        + "\n".join(items_text)
+        + "\n\nReturn a score (integer 1-10) and short reason for EVERY candidate index."
+    )
+
+    primary_model = os.getenv("GEMINI_SCORING_MODEL", SCORING_PRIMARY_MODEL).strip() or SCORING_PRIMARY_MODEL
+    models = [primary_model]
+    if SCORING_FALLBACK_MODEL not in models:
+        models.append(SCORING_FALLBACK_MODEL)
+
+    interaction = None
+    last_exc: Optional[Exception] = None
+    for model_name in models:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=15_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
+        try:
+            logger.info("Smart News Scoring %d candidate(s) with '%s'...", len(candidates), model_name)
+            interaction = client.interactions.create(
+                model=model_name,
+                input=prompt,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": CandidateScoreBatch.model_json_schema(),
+                },
+                generation_config={"thinking_level": "low"},
+                timeout=15.0,
+            )
+            if interaction and interaction.output_text:
+                break
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Smart News Scoring with '%s' failed (%s); trying fallback...", model_name, exc)
+
+    if interaction is None or not interaction.output_text:
+        raise RuntimeError(f"Smart News Scoring failed on all models: {last_exc}")
+
+    parsed = CandidateScoreBatch.model_validate_json(interaction.output_text)
+    score_map: Dict[int, Tuple[int, str]] = {}
+    for item in parsed.scores:
+        if 0 <= item.index < len(candidates):
+            clamped = max(1, min(10, int(item.score)))
+            score_map[item.index] = (clamped, str(item.reason or "").strip()[:90])
+    return score_map
+
+
+def score_and_rank_entries(
+    entries: List[Tuple[Dict[str, Any], Any]],
+    max_candidates: int = DEFAULT_SCORING_POOL_SIZE,
+) -> List[Tuple[Dict[str, Any], Any]]:
+    """
+    Score up to `max_candidates` (default 5) newest unseen candidates via Gemini
+    for relevance to everyday Australian life, returning them sorted by:
+      1. Highest relevance score (1-10)
+      2. Newest published timestamp (tie-breaker)
+      3. Original feed rank
+    Falls back safely to the incoming newest-first order if scoring fails or <=1 candidate.
+    """
+    if len(entries) <= 1:
+        return entries
+
+    pool_size = max(2, int(max_candidates))
+    pool = entries[:pool_size]
+    remainder = entries[pool_size:]
+    pool_articles = [art for art, _ in pool]
+
+    cache_key = tuple((str(a.get("link") or ""), str(a.get("title") or "")) for a in pool_articles)
+    score_map = _SCORING_CACHE.get(cache_key)
+
+    if score_map is None:
+        try:
+            score_map = _call_gemini_news_scorer(pool_articles)
+            if not score_map:
+                raise RuntimeError("Scorer returned empty score map.")
+            _SCORING_CACHE[cache_key] = score_map
+        except Exception as exc:
+            logger.warning(
+                "Smart News Scoring unavailable (%s); falling back safely to newest-first order.",
+                exc,
+            )
+            return entries
+
+    ranked_pool: List[Tuple[int, float, int, Dict[str, Any], Any]] = []
+    for orig_idx, (art, raw_entry) in enumerate(pool):
+        score, reason = score_map.get(orig_idx, (5, "default"))
+        art["relevance_score"] = score
+        art["relevance_reason"] = reason
+        pub_ts = float(art.get("published_ts") or _parse_published_ts(str(art.get("published") or "")))
+        ranked_pool.append((score, pub_ts, orig_idx, art, raw_entry))
+        logger.info(
+            "  [Score %2d/10] %s (%s) — %s",
+            score,
+            art.get("title", ""),
+            art.get("source_name", art.get("source", "")),
+            reason,
+        )
+
+    # Highest score first; tie-break by newest timestamp, then original feed priority
+    ranked_pool.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    winner = ranked_pool[0][3]
+    logger.info(
+        "Smart News Scoring winner: [Score %d/10] %s",
+        winner.get("relevance_score", 0),
+        winner.get("title", ""),
+    )
+
+    ordered = [(art, raw_entry) for _, _, _, art, raw_entry in ranked_pool]
+    return ordered + remainder
+
+
+def score_news_candidates(
+    candidates: List[Dict[str, Any]],
+    max_candidates: int = DEFAULT_SCORING_POOL_SIZE,
+) -> List[Dict[str, Any]]:
+    """Convenience wrapper accepting plain article dicts and returning smart-ranked dicts."""
+    wrapped = [(art, None) for art in candidates]
+    ranked = score_and_rank_entries(wrapped, max_candidates=max_candidates)
+    return [art for art, _ in ranked]
+
+
 def fetch_latest_unposted_article_rich(
     posted_file: str = "posted_news.txt",
     skip_platform: Optional[str] = None,
+    smart_score: bool = True,
+    score_pool_size: int = DEFAULT_SCORING_POOL_SIZE,
 ) -> Optional[Dict[str, Any]]:
     """
-    Fetch the latest unposted Australian news article enriched with:
+    Fetch the best unposted Australian news article (using Smart News Scoring over
+    the top 5 newest unseen candidates when multiple exist), enriched with:
       - image_url (highest-resolution RSS image or og:image / twitter:image fallback)
       - full_text (clean main body text up to ~3,500 chars, or RSS summary fallback)
       - source_name (clean publisher label)
       - date_str (formatted e.g. '17 DEC 2026')
+      - relevance_score (1-10 when scored)
     """
-    found = _find_latest_unposted_entry(posted_file=posted_file, skip_platform=skip_platform)
-    if not found:
-        return None
-    article, raw_entry = found
-    return _enrich_article_entry(article, raw_entry)
+    articles = fetch_unposted_articles_rich(
+        posted_file=posted_file,
+        skip_platform=skip_platform,
+        max_items=1,
+        smart_score=smart_score,
+        score_pool_size=score_pool_size,
+    )
+    return articles[0] if articles else None
 
 
 def fetch_unposted_articles_rich(
     posted_file: str = "posted_news.txt",
     skip_platform: Optional[str] = None,
-    max_items: int = 2,
+    max_items: int = 1,
+    smart_score: bool = True,
+    score_pool_size: int = DEFAULT_SCORING_POOL_SIZE,
 ) -> List[Dict[str, Any]]:
     """
-    Fetch up to `max_items` newest unseen Australian news articles (deduplicated
-    by exact URL and semantic headline overlap across feeds and within the batch),
-    enriched with `image_url` and `full_text`.
+    Fetch up to `max_items` unseen Australian news articles (deduplicated by exact URL
+    and semantic headline overlap across feeds and within the batch). When multiple
+    unseen candidates exist and `smart_score=True`, scores up to the top `score_pool_size`
+    (default 5) newest candidates via Gemini and selects the highest-scoring article(s)
+    (tie-broken by newest timestamp), enriching only the selected winner(s).
     """
+    limit = max(1, int(max_items))
+    fetch_limit = max(limit, int(score_pool_size)) if smart_score else limit
     entries = _find_unposted_entries(
         posted_file=posted_file,
         skip_platform=skip_platform,
-        max_items=max_items,
+        max_items=fetch_limit,
     )
-    return [_enrich_article_entry(article, raw_entry) for article, raw_entry in entries]
+    if not entries:
+        return []
+
+    if smart_score and len(entries) > 1:
+        entries = score_and_rank_entries(entries, max_candidates=score_pool_size)
+
+    chosen = entries[:limit]
+    return [_enrich_article_entry(article, raw_entry) for article, raw_entry in chosen]

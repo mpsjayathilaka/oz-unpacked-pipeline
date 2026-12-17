@@ -27,6 +27,7 @@ from news_fetcher import (
     build_title_signature,
     is_semantic_duplicate_title,
     normalize_title_keywords,
+    strip_source_and_credit_links,
 )
 
 logger = logging.getLogger(__name__)
@@ -401,8 +402,8 @@ def _normalize_longform_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "thumbnail_stat": thumb_stat,
         "scenes": scenes,
         "yt_title": yt_title,
-        "yt_description": str(data.get("yt_description") or "").strip(),
-        "fb_caption": str(data.get("fb_caption") or "").strip(),
+        "yt_description": strip_source_and_credit_links(data.get("yt_description") or ""),
+        "fb_caption": strip_source_and_credit_links(data.get("fb_caption") or ""),
         "hashtags": hashtags,
     }
 
@@ -486,7 +487,8 @@ STRICT EDITORIAL & DATA GUIDELINES:
    - `thumbnail_text`: Strictly 3 to 5 bold, punchy, clickable words MAX (e.g. "HIDDEN SUPER FEES EXPOSED").
    - `thumbnail_stat`: One big eye-catching stat (e.g. "$180K LOST", "12% RATE", "$1,200 FINE").
    - `yt_title`: Catchy SEO title under 90 chars (NO `#Shorts` — this is 16:9 long-form!).
-   - `fb_caption`: Plain text (no markdown `**` or `##`), engaging, with a discussion question.
+   - `yt_description`: Engaging summary with zero URLs, zero external links, and no "Source:" / "Credit:" lines.
+   - `fb_caption`: Plain text (no markdown `**` or `##`), engaging, with a discussion question, and zero URLs or "Source:" / "Credit:" lines.
 """.strip()
 
     interaction = None

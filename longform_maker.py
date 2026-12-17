@@ -36,6 +36,7 @@ from longform_generator import (
     mark_longform_posted,
 )
 from main import _has_fb_credentials, _has_yt_credentials, _is_dry_run, _load_local_env
+from news_fetcher import strip_source_and_credit_links
 from post_maker import _load_font
 from uploader_fb import upload_facebook_video
 from uploader_yt import upload_youtube_longform
@@ -531,8 +532,10 @@ def run_longform_pipeline(
     )
 
     hashtags_line = " ".join(payload.get("hashtags") or ["#OzUnpacked", "#Australia"])
-    yt_description = f"{payload['yt_description'].strip()}\n\n{chapters_block}\n\n{hashtags_line}".strip()
-    fb_caption = f"{payload['fb_caption'].strip()}\n\n{chapters_block}\n\n{hashtags_line}".strip()
+    clean_yt_body = strip_source_and_credit_links(payload.get("yt_description") or "")
+    clean_fb_body = strip_source_and_credit_links(payload.get("fb_caption") or "")
+    yt_description = f"{clean_yt_body}\n\n{chapters_block}\n\n{hashtags_line}".strip()
+    fb_caption = f"{clean_fb_body}\n\n{chapters_block}\n\n{hashtags_line}".strip()
     payload["yt_description"] = yt_description
     payload["fb_caption"] = fb_caption
 

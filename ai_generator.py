@@ -16,6 +16,8 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from news_fetcher import strip_source_and_credit_links
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
@@ -242,13 +244,19 @@ class VideoScriptPayload(BaseModel):
         )
     )
     fb_caption: str = Field(
-        description="Engaging Facebook Reel caption with relevant Australian news hashtags."
+        description=(
+            "Engaging Facebook Reel caption with relevant Australian news hashtags. "
+            "Do NOT include any URLs, credit links, or 'Source:' text."
+        )
     )
     yt_title: str = Field(
         description="Catchy YouTube Shorts title under 80 characters; MUST include #Shorts."
     )
     yt_description: str = Field(
-        description="YouTube Shorts description with hashtags and explicit news source credit."
+        description=(
+            "YouTube Shorts description with concise summary and Australian news hashtags. "
+            "Do NOT include any URLs, credit links, or 'Source:' text."
+        )
     )
 
 
@@ -386,12 +394,8 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, str]) -> Dict[st
         yt_title = f"{base[: 79 - len(suffix)].rstrip()}{suffix}"
     data["yt_title"] = yt_title
 
-    source_name = article.get("source", "Australian News")
-    article_link = article.get("link", "")
-    yt_desc = (data.get("yt_description") or "").strip()
-    if source_name.lower() not in yt_desc.lower():
-        yt_desc = f"{yt_desc}\n\nSource: {source_name} ({article_link})".strip()
-    data["yt_description"] = yt_desc
+    data["fb_caption"] = strip_source_and_credit_links(data.get("fb_caption") or "")
+    data["yt_description"] = strip_source_and_credit_links(data.get("yt_description") or "")
 
     raw_slides = (data.get("slides") or [])[:4]
     data["slides"] = [_normalize_slide(s, idx) for idx, s in enumerate(raw_slides)]
@@ -435,12 +439,10 @@ and YouTube Shorts.
 Turn the following Australian news article into a punchy 30-42 second vertical
 motion-graphics video script with full-frame visual scenes, floating tags, and host reactions.
 
-ARTICLE SOURCE: {article.get("source", "Australian News")}
 PUBLISHED: {article.get("published", "Recent")}
 HEADLINE: {article.get("title", "")}
 SUMMARY / EXCERPT:
 {body_excerpt}
-LINK: {article.get("link", "")}
 
 STRICT GUIDELINES:
 1. Accuracy first: Stick strictly to facts present in the headline and excerpt.
@@ -485,11 +487,11 @@ STRICT GUIDELINES:
    - `sticker_cues`: 1 to 2 cues with exact `trigger_word` from `voiceover_script`,
      a specific `scene_type` (never generic), and matching `motion`.
 6. `cta_question`: Debate-sparking question for the 2-second outro card (strictly max 7 words).
-7. `fb_caption`: Engaging 2-3 line Facebook Reel caption with a question, source credit
-   ({article.get("source", "")}), and 4-6 Australian news hashtags.
+7. `fb_caption`: Engaging 2-3 line Facebook Reel caption with a discussion question and 4-6
+   Australian news hashtags. NEVER include any URLs, links, or "Source:" / "Credit:" lines.
 8. `yt_title`: Catchy YouTube Shorts title strictly under 80 characters, MUST include `#Shorts`.
-9. `yt_description`: Short summary, source credit ({article.get("source", "")} - {article.get("link", "")}),
-   and relevant hashtags including #Shorts #OzUnpacked #AustraliaNews.
+9. `yt_description`: Short engaging summary and relevant hashtags including #Shorts #OzUnpacked
+   #AustraliaNews. NEVER include any URLs, links, or "Source:" / "Credit:" lines.
 """.strip()
 
     interaction = None
