@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from news_fetcher import (
     BROWSER_HEADERS,
-    fetch_latest_unposted_article_rich,
+    fetch_unposted_articles_rich,
     mark_as_posted,
 )
 from uploader_fb import publish_photo_post
@@ -829,10 +829,44 @@ def render_editorial_card(
     return out_file, photo_used
 
 
-def run_post_pipeline() -> int:
+DEFAULT_MAX_POSTS_PER_RUN = 2
+
+
+def _get_max_posts_per_run(override: Optional[int] = None) -> int:
+    if override is not None:
+        return max(1, int(override))
+    raw = os.getenv("MAX_POSTS_PER_RUN", str(DEFAULT_MAX_POSTS_PER_RUN)).strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        logger.warning("Invalid MAX_POSTS_PER_RUN='%s'; falling back to %d.", raw, DEFAULT_MAX_POSTS_PER_RUN)
+        return DEFAULT_MAX_POSTS_PER_RUN
+
+
+def run_post_pipeline(
+    posted_file: str = POSTED_FILE,
+    max_posts: Optional[int] = None,
+    metadata_file: str = POST_METADATA_FILE,
+    output_image_file: str = POST_OUTPUT_FILE,
+) -> int:
     _load_local_env()
     dry_run = _is_dry_run()
-    logger.info("Starting Oz Unpacked Editorial Photo Post pipeline (DRY_RUN=%s)...", dry_run)
+    limit = _get_max_posts_per_run(max_posts)
+    meta_path = Path(metadata_file)
+
+    logger.info(
+        "Starting Oz Unpacked Editorial Photo Post pipeline (DRY_RUN=%s, MAX_POSTS_PER_RUN=%d)...",
+        dry_run,
+        limit,
+    )
+
+    # Clear any stale metadata from a previous run so notifier.py never fires
+    # a false success email if this run finds 0 new unseen articles.
+    if meta_path.is_file():
+        try:
+            meta_path.unlink()
+        except OSError:
+            pass
 
     # Validate Facebook credentials upfront when not in dry-run so we never waste
     # Gemini API quota or PNG rendering if live credentials are missing.
@@ -843,79 +877,154 @@ def run_post_pipeline() -> int:
         )
         return 0
 
-    # 1. Fetch latest unposted Australian news article with image + full text
-    article = fetch_latest_unposted_article_rich(posted_file=POSTED_FILE, skip_platform="facebook")
-    if not article:
-        logger.info("No new unposted articles found. Exiting cleanly.")
+    # 1. Fetch up to MAX_POSTS_PER_RUN newest unseen Australian news articles
+    #    (passing exact URL + semantic headline duplicate guard across feeds & batch)
+    articles = fetch_unposted_articles_rich(
+        posted_file=posted_file,
+        skip_platform="facebook",
+        max_items=limit,
+    )
+    if not articles:
+        logger.info("No new unposted articles found. Exiting cleanly (0 posts published).")
         return 0
 
-    # 2. Generate editorial headline, amber highlight, deck, and full-story Facebook caption
-    payload = generate_editorial_post_content(article)
+    logger.info("Found %d new unseen article(s) to process (limit=%d).", len(articles), limit)
 
-    # 3. Render 1080x1350 editorial card PNG
-    out_path, photo_used = render_editorial_card(
-        payload=payload,
-        article=article,
-        output_path=POST_OUTPUT_FILE,
-    )
+    processed_posts: List[Dict[str, Any]] = []
+    published_posts: List[Dict[str, Any]] = []
+    errors: List[str] = []
 
-    # 4. Save complete post metadata for inspection/artifacts
-    metadata_dump = {
-        "article": {
-            "title": article.get("title", ""),
-            "summary": article.get("summary", ""),
-            "link": article.get("link", ""),
-            "published": article.get("published", ""),
-            "source_name": article.get("source_name", article.get("source", "")),
-            "date_str": article.get("date_str", ""),
-            "image_url": article.get("image_url", ""),
-            "full_text_chars": len(article.get("full_text", "")),
-        },
-        "photo_used": photo_used,
-        "output_image": str(out_path),
-        "generated": payload,
+    for idx, article in enumerate(articles, start=1):
+        logger.info(
+            "--- Processing breaking news photo post [%d/%d]: %s ---",
+            idx,
+            len(articles),
+            article.get("title", ""),
+        )
+        try:
+            # 2. Generate editorial headline, amber highlight, deck, and full-story Facebook caption
+            payload = generate_editorial_post_content(article)
+
+            # 3. Render 1080x1350 editorial card PNG
+            out_path, photo_used = render_editorial_card(
+                payload=payload,
+                article=article,
+                output_path=output_image_file,
+            )
+
+            item_record: Dict[str, Any] = {
+                "article": {
+                    "title": article.get("title", ""),
+                    "summary": article.get("summary", ""),
+                    "link": article.get("link", ""),
+                    "published": article.get("published", ""),
+                    "source_name": article.get("source_name", article.get("source", "")),
+                    "date_str": article.get("date_str", ""),
+                    "image_url": article.get("image_url", ""),
+                    "full_text_chars": len(article.get("full_text", "")),
+                },
+                "photo_used": photo_used,
+                "output_image": str(out_path),
+                "generated": payload,
+            }
+
+            if dry_run:
+                item_record["publish_result"] = {"status": "dry_run"}
+                processed_posts.append(item_record)
+                logger.info(
+                    "DRY_RUN=true [%d/%d]: Skipped Facebook upload; left %s untouched.",
+                    idx,
+                    len(articles),
+                    posted_file,
+                )
+                continue
+
+            # 4. Publish photo post to Facebook Page and record posted URL (+ title signature) immediately
+            fb_res = publish_photo_post(
+                image_path=str(out_path),
+                caption=payload["fb_post_caption"],
+            )
+            pub_info = {
+                "status": "ok",
+                "photo_id": fb_res.get("photo_id"),
+                "post_id": fb_res.get("post_id"),
+                "published": fb_res.get("published", True),
+            }
+            item_record["publish_result"] = pub_info
+            processed_posts.append(item_record)
+            published_posts.append(
+                {
+                    "headline": payload.get("headline") or article.get("title", ""),
+                    "source_name": article.get("source_name", article.get("source", "")),
+                    "link": article.get("link", ""),
+                    "photo_id": fb_res.get("photo_id"),
+                    "post_id": fb_res.get("post_id"),
+                }
+            )
+            mark_as_posted(
+                article["link"],
+                filepath=posted_file,
+                title=article.get("title", ""),
+            )
+            logger.info(
+                "Published Facebook Editorial Photo Post [%d/%d] successfully (post_id=%s).",
+                idx,
+                len(articles),
+                fb_res.get("post_id"),
+            )
+        except Exception as exc:
+            logger.exception("Failed processing article '%s': %s", article.get("title", ""), exc)
+            errors.append(f"{article.get('title', 'article')}: {exc}")
+
+    # Save complete post metadata for inspection/artifacts & notifier.py summary
+    latest = processed_posts[-1] if processed_posts else None
+    metadata_dump: Dict[str, Any] = {
+        "article": latest["article"] if latest else {},
+        "photo_used": latest["photo_used"] if latest else False,
+        "output_image": latest["output_image"] if latest else output_image_file,
+        "generated": latest["generated"] if latest else {},
+        "publish_result": (
+            latest["publish_result"]
+            if (latest and latest.get("publish_result", {}).get("status") == "ok")
+            else {"status": "dry_run" if dry_run else "failed"}
+        ),
+        "max_posts_per_run": limit,
+        "processed_count": len(processed_posts),
+        "published_count": len(published_posts),
+        "processed_posts": processed_posts,
+        "published_posts": published_posts,
+        "errors": errors,
         "dry_run": dry_run,
     }
-    Path(POST_METADATA_FILE).write_text(
+    meta_path.write_text(
         json.dumps(metadata_dump, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    logger.info("Saved editorial post metadata to %s.", POST_METADATA_FILE)
+    logger.info("Saved editorial post metadata to %s.", meta_path)
 
-    # 5. Dry-run short-circuit (keeps posted_news.txt untouched)
     if dry_run:
         logger.info(
-            "DRY_RUN=true: Skipping Facebook photo post upload. "
+            "DRY_RUN=true: Processed %d article(s) without uploading. "
             "Inspect '%s' and '%s' to preview the output.",
-            POST_OUTPUT_FILE,
-            POST_METADATA_FILE,
+            len(processed_posts),
+            output_image_file,
+            meta_path,
         )
-        return 0
+        return 0 if processed_posts else 1
 
-    # 6. Publish photo post to Facebook Page and record posted URL (+ title signature) only on success
-    fb_res = publish_photo_post(
-        image_path=str(out_path),
-        caption=payload["fb_post_caption"],
-    )
-    metadata_dump["publish_result"] = {
-        "status": "ok",
-        "photo_id": fb_res.get("photo_id"),
-        "post_id": fb_res.get("post_id"),
-        "published": fb_res.get("published", True),
-    }
-    Path(POST_METADATA_FILE).write_text(
-        json.dumps(metadata_dump, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    mark_as_posted(
-        article["link"],
-        filepath=POSTED_FILE,
-        title=article.get("title", ""),
-    )
-    logger.info(
-        "Published Facebook Editorial Photo Post successfully (post_id=%s).",
-        fb_res.get("post_id"),
-    )
+    if not published_posts:
+        logger.error("No photo posts succeeded (errors=%s).", errors)
+        return 1
+
+    if errors:
+        logger.warning(
+            "Published %d photo post(s), with %d partial failure(s): %s",
+            len(published_posts),
+            len(errors),
+            errors,
+        )
+    else:
+        logger.info("Published %d Facebook Editorial Photo Post(s) successfully.", len(published_posts))
     return 0
 
 

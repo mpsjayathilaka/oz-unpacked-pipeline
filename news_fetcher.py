@@ -792,24 +792,30 @@ def fetch_latest_unposted_article(
     return article
 
 
-def fetch_latest_unposted_article_rich(
-    posted_file: str = "posted_news.txt",
-    skip_platform: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    Fetch the latest unposted Australian news article enriched with:
-      - image_url (highest-resolution RSS image or og:image / twitter:image fallback)
-      - full_text (clean main body text up to ~3,500 chars, or RSS summary fallback)
-      - source_name (clean publisher label)
-      - date_str (formatted e.g. '17 DEC 2026')
-    """
-    found = _find_latest_unposted_entry(posted_file=posted_file, skip_platform=skip_platform)
-    if not found:
-        return None
+def _parse_published_ts(published_raw: str) -> float:
+    """Parse an RSS or ISO date string into a UTC epoch float (0.0 on failure)."""
+    raw = (published_raw or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
 
-    article, raw_entry = found
+
+def _enrich_article_entry(article: Dict[str, str], raw_entry: Any) -> Dict[str, Any]:
+    """Enrich a normalized RSS article with clean image_url and full_text."""
     link = article["link"]
-
     rss_img_url, rss_img_width = extract_rss_image_url(raw_entry, base_url=link)
     article_html = fetch_article_html(link, timeout=ARTICLE_FETCH_TIMEOUT)
 
@@ -819,7 +825,6 @@ def fetch_latest_unposted_article_rich(
         else None
     )
 
-    # Prefer clean RSS image first (when >= 600px wide), falling back to og:image / twitter:image
     if rss_img_url and rss_img_width >= 600:
         image_url = rss_img_url
     elif og_img_url:
@@ -842,7 +847,6 @@ def fetch_latest_unposted_article_rich(
         "image_url": image_url,
         "full_text": full_text,
     }
-
     logger.info(
         "Enriched article: image_found=%s, full_text_chars=%d, date=%s",
         bool(image_url),
@@ -850,3 +854,162 @@ def fetch_latest_unposted_article_rich(
         enriched["date_str"],
     )
     return enriched
+
+
+def _find_unposted_entries(
+    posted_file: str = "posted_news.txt",
+    skip_platform: Optional[str] = None,
+    max_items: int = 2,
+) -> List[Tuple[Dict[str, str], Any]]:
+    """
+    Scan all configured Australian RSS feeds, filter out URL and semantic headline
+    duplicates (both against `posted_file` and within the same batch), order by
+    newest/highest-priority first, and return up to `max_items` `(article, raw_entry)` pairs.
+    """
+    limit = max(1, int(max_items))
+    posted_urls = load_posted_urls(posted_file)
+    if skip_platform:
+        posted_urls |= load_platform_posted_urls(posted_file).get(skip_platform.lower(), set())
+    posted_signatures = load_posted_title_signatures(
+        posted_file,
+        include_platform=skip_platform,
+    )
+    logger.info(
+        "Loaded %d posted URL(s) and %d headline signature(s) from %s.",
+        len(posted_urls),
+        len(posted_signatures),
+        posted_file,
+    )
+
+    # Collect raw unseen candidates across feeds with timestamp + feed priority
+    raw_candidates: List[Tuple[float, int, int, Dict[str, str], Any]] = []
+    for feed_idx, (source_name, feed_url) in enumerate(RSS_FEEDS):
+        try:
+            logger.info("Checking RSS feed: %s (%s)", source_name, feed_url)
+            feed = _fetch_feed(feed_url)
+        except Exception as exc:
+            logger.warning("Failed to fetch %s feed: %s", source_name, exc)
+            continue
+
+        if getattr(feed, "bozo", False) and not feed.entries:
+            logger.warning(
+                "Malformed or empty RSS feed from %s: %s",
+                source_name,
+                getattr(feed, "bozo_exception", "unknown error"),
+            )
+            continue
+
+        for entry_idx, entry in enumerate(feed.entries):
+            link = (entry.get("link") or "").strip()
+            title = _clean_html(entry.get("title") or "")
+            if not link or not title:
+                continue
+            if link in posted_urls:
+                continue
+
+            published = (entry.get("published") or entry.get("updated") or "").strip()
+            pub_ts = _parse_published_ts(published)
+            summary = _clean_html(
+                entry.get("summary")
+                or entry.get("description")
+                or ""
+            )
+            article = {
+                "title": title,
+                "summary": summary,
+                "link": link,
+                "published": published,
+                "source": source_name,
+                "source_name": source_name,
+                "date_str": format_article_date(published),
+            }
+            raw_candidates.append((pub_ts, feed_idx, entry_idx, article, entry))
+
+    if not raw_candidates:
+        logger.info("All RSS feeds checked; no unposted articles available.")
+        return []
+
+    # Newest first; break ties by feed priority (ABC primary > SBS) and original feed position
+    raw_candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    selected: List[Tuple[Dict[str, str], Any]] = []
+    batch_urls: Set[str] = set(posted_urls)
+    batch_signatures: List[Tuple[str, Set[str]]] = list(posted_signatures)
+
+    for _, _, _, article, entry in raw_candidates:
+        link = article["link"]
+        title = article["title"]
+        source_name = article["source"]
+
+        if link in batch_urls:
+            continue
+
+        dup_match = is_semantic_duplicate_title(title, batch_signatures)
+        if dup_match:
+            matched_url, jaccard, overlap = dup_match
+            logger.info(
+                "Skipping semantic duplicate story from %s: '%s' "
+                "(matches %s; jaccard=%.2f, overlap=%.2f).",
+                source_name,
+                title,
+                matched_url,
+                jaccard,
+                overlap,
+            )
+            continue
+
+        selected.append((article, entry))
+        batch_urls.add(link)
+        title_tokens = set(normalize_title_keywords(title))
+        if len(title_tokens) >= 2:
+            batch_signatures.append((link, title_tokens))
+
+        logger.info(
+            "Selected unposted article [%d/%d] from %s: %s",
+            len(selected),
+            limit,
+            source_name,
+            title,
+        )
+        if len(selected) >= limit:
+            break
+
+    if not selected:
+        logger.info("All unseen RSS entries were filtered as semantic duplicates.")
+    return selected
+
+
+def fetch_latest_unposted_article_rich(
+    posted_file: str = "posted_news.txt",
+    skip_platform: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Fetch the latest unposted Australian news article enriched with:
+      - image_url (highest-resolution RSS image or og:image / twitter:image fallback)
+      - full_text (clean main body text up to ~3,500 chars, or RSS summary fallback)
+      - source_name (clean publisher label)
+      - date_str (formatted e.g. '17 DEC 2026')
+    """
+    found = _find_latest_unposted_entry(posted_file=posted_file, skip_platform=skip_platform)
+    if not found:
+        return None
+    article, raw_entry = found
+    return _enrich_article_entry(article, raw_entry)
+
+
+def fetch_unposted_articles_rich(
+    posted_file: str = "posted_news.txt",
+    skip_platform: Optional[str] = None,
+    max_items: int = 2,
+) -> List[Dict[str, Any]]:
+    """
+    Fetch up to `max_items` newest unseen Australian news articles (deduplicated
+    by exact URL and semantic headline overlap across feeds and within the batch),
+    enriched with `image_url` and `full_text`.
+    """
+    entries = _find_unposted_entries(
+        posted_file=posted_file,
+        skip_platform=skip_platform,
+        max_items=max_items,
+    )
+    return [_enrich_article_entry(article, raw_entry) for article, raw_entry in entries]

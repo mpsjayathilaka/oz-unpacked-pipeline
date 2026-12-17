@@ -147,6 +147,25 @@ def _extract_publish_summary(
     extra_lines: List[str] = []
 
     if pipeline == "photo_post":
+        published_list = meta.get("published_posts")
+        if isinstance(published_list, list):
+            if not published_list:
+                return False, [], "", "", "", []
+            count = len(published_list)
+            platforms.append(
+                f"Facebook Photo Post ({count})" if count > 1 else "Facebook Photo Post"
+            )
+            first = published_list[0]
+            headline = str(first.get("headline") or generated.get("headline") or article.get("title") or "Untitled Post")
+            if count > 1:
+                headline = f"{headline} (+{count - 1} more)"
+            for i, item in enumerate(published_list, start=1):
+                pid = item.get("post_id") or item.get("photo_id") or "n/a"
+                extra_lines.append(f"Post {i}: {item.get('headline', '')} (id={pid})")
+                if item.get("link"):
+                    extra_lines.append(f"  Article {i}: {item['link']}")
+            return True, platforms, headline, source_name, "" if count > 1 else str(first.get("link") or article_url), extra_lines
+
         pub_info = meta.get("publish_result") or {}
         if pub_info.get("status") != "ok":
             return False, [], "", "", "", []

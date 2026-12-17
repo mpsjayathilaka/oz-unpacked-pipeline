@@ -2,8 +2,8 @@ name: Oz Unpacked Auto Editorial Photo Posts
 
 on:
   schedule:
-    # Runs 10 times a day on the half-hour during Australian active hours (staggered from auto_news.yml)
-    - cron: "30 0,2,4,6,8,10,12,14,21,23 * * *"
+    # Near real-time Breaking News mode: checks RSS feeds every 30 minutes (up to MAX_POSTS_PER_RUN=2 per run)
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -64,6 +64,7 @@ jobs:
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+          MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '2' }}
         run: python post_maker.py
 
       - name: Upload preview artifacts (DRY_RUN mode)
