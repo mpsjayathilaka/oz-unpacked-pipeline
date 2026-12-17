@@ -211,3 +211,96 @@ def publish_photo_post(
         "published": is_published,
         "response": data,
     }
+
+
+def upload_facebook_video(
+    video_path: str,
+    title: str,
+    description: str,
+    thumbnail_path: Optional[str] = None,
+    published: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """
+    Upload a 16:9 widescreen MP4 video to a Facebook Page via Meta Graph Video API
+    (`https://graph-video.facebook.com/{version}/{page_id}/videos`) with title,
+    description/hashtags, and optional custom thumbnail (`thumb` parameter).
+    """
+    page_id = os.getenv("FB_PAGE_ID", "").strip()
+    access_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+
+    if not page_id or not access_token:
+        raise ValueError(
+            "FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN environment variables must be set."
+        )
+
+    file_path = Path(video_path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+
+    is_published = _resolve_published(published)
+    endpoint = f"https://graph-video.facebook.com/{GRAPH_API_VERSION}/{page_id}/videos"
+    thumb_file = Path(thumbnail_path) if thumbnail_path else None
+    use_thumb = bool(thumb_file and thumb_file.is_file())
+
+    def _send(include_thumb: bool) -> Dict[str, Any]:
+        form_data = {
+            "title": title[:255],
+            "description": description,
+            "published": "true" if is_published else "false",
+            "access_token": access_token,
+        }
+        if include_thumb and thumb_file:
+            t_mime = "image/png" if thumb_file.suffix.lower() == ".png" else "image/jpeg"
+            with file_path.open("rb") as vf, thumb_file.open("rb") as tf:
+                resp = requests.post(
+                    endpoint,
+                    files={
+                        "source": (file_path.name, vf, "video/mp4"),
+                        "thumb": (thumb_file.name, tf, t_mime),
+                    },
+                    data=form_data,
+                    timeout=300,
+                )
+        else:
+            with file_path.open("rb") as vf:
+                resp = requests.post(
+                    endpoint,
+                    files={"source": (file_path.name, vf, "video/mp4")},
+                    data=form_data,
+                    timeout=300,
+                )
+        return _check_fb_response(resp, "video upload", context="Facebook Page Video")
+
+    logger.info(
+        "Facebook Page Video: Uploading %s (%.2f MB, published=%s, thumb=%s)...",
+        file_path.name,
+        file_path.stat().st_size / (1024 * 1024),
+        is_published,
+        use_thumb,
+    )
+
+    thumb_attached = False
+    try:
+        data = _send(include_thumb=use_thumb)
+        thumb_attached = use_thumb
+    except RuntimeError as exc:
+        if use_thumb and "thumb" in str(exc).lower():
+            logger.warning("Facebook rejected custom thumb parameter (%s); retrying without thumb...", exc)
+            data = _send(include_thumb=False)
+        else:
+            raise
+
+    video_id = data.get("id")
+    logger.info(
+        "Facebook Page Video %s successfully! video_id=%s (thumb_attached=%s)",
+        "published" if is_published else "saved as UNPUBLISHED draft",
+        video_id,
+        thumb_attached,
+    )
+    return {
+        "platform": "facebook_video",
+        "video_id": video_id,
+        "published": is_published,
+        "thumbnail_attached": thumb_attached,
+        "response": data,
+    }

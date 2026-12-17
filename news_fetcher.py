@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import feedparser
 import requests
@@ -77,6 +77,141 @@ _BOILERPLATE_PREFIXES = (
 
 
 PARTIAL_PREFIX = "partial:"
+TITLE_SEPARATOR = " | "
+MAX_POSTED_ENTRIES = 600
+SEMANTIC_OVERLAP_THRESHOLD = 0.60
+SEMANTIC_JACCARD_THRESHOLD = 0.60
+SEMANTIC_MIN_SHARED_TOKENS = 3
+
+_TITLE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+    "for", "from", "had", "has", "have", "he", "her", "his", "how", "in",
+    "into", "is", "it", "its", "may", "might", "more", "most", "no", "not",
+    "of", "off", "on", "or", "our", "out", "over", "she", "should", "that",
+    "the", "their", "them", "there", "they", "this", "to", "up", "was", "we",
+    "were", "what", "when", "where", "who", "why", "will", "with", "would",
+    "you", "your", "after", "before", "amid", "during", "under", "about",
+    "against", "between", "through", "while", "could", "all", "new", "news",
+    "live", "update", "breaking", "report", "reports", "says", "say", "said",
+    "warn", "warns", "warned", "warning", "call", "calls", "called", "urges",
+    "urge", "finds", "found", "shows", "show", "reveals", "reveal", "faces",
+    "face", "hit", "hits", "gets", "get", "set", "make", "makes", "plan",
+    "plans", "back", "backs", "bid", "australia", "australian", "aussie",
+}
+
+
+def _stem_token(word: str) -> str:
+    """Lightweight suffix normalizer for matching reworded news headline keywords."""
+    w = word.lower()
+    if w in {"billions", "billion"}:
+        return "billion"
+    if w in {"millions", "million"}:
+        return "million"
+    if w in {"fines", "fined", "fining"}:
+        return "fine"
+    if len(w) > 5 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 6 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) > 5 and w.endswith("ed"):
+        stem = w[:-2]
+        return stem[:-1] if len(stem) > 3 and stem[-1] == stem[-2] else stem
+    if len(w) > 5 and w.endswith("es") and not w.endswith(("ses", "xes", "zes", "ches", "shes")):
+        return w[:-1]
+    if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def normalize_title_keywords(text: str) -> List[str]:
+    """
+    Extract ordered, deduplicated meaningful keyword tokens from a news headline
+    for semantic cross-outlet duplicate detection.
+    """
+    cleaned = html.unescape(str(text or "")).lower()
+    cleaned = re.sub(r"['’]s\b", "", cleaned)
+    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned)
+
+    tokens: List[str] = []
+    seen: Set[str] = set()
+    for raw in cleaned.split():
+        if raw in _TITLE_STOPWORDS:
+            continue
+        # Keep meaningful numbers (e.g. 3, 435, 2026) and words >= 2 chars
+        if len(raw) < 2 and not raw.isdigit():
+            continue
+        stemmed = _stem_token(raw)
+        if stemmed in _TITLE_STOPWORDS or (len(stemmed) < 2 and not stemmed.isdigit()):
+            continue
+        if stemmed not in seen:
+            seen.add(stemmed)
+            tokens.append(stemmed)
+    return tokens
+
+
+def build_title_signature(title: str) -> str:
+    """Serialize normalized title keywords into a compact space-separated string."""
+    return " ".join(normalize_title_keywords(title))
+
+
+def _keywords_from_url_slug(url: str) -> Set[str]:
+    """
+    Fallback keyword extraction from a legacy bare URL slug (when posted_news.txt
+    has an older entry without an explicit `| normalized_title_keywords` suffix).
+    """
+    try:
+        path = urlparse(url).path
+    except Exception:
+        return set()
+    segments = [seg for seg in path.split("/") if seg and not seg.isdigit() and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", seg)]
+    if not segments:
+        return set()
+    slug = max(segments, key=len)
+    if "-" not in slug and "_" not in slug:
+        return set()
+    return set(normalize_title_keywords(slug.replace("-", " ").replace("_", " ")))
+
+
+def _parse_posted_line(raw_line: str) -> Tuple[Optional[str], str, str]:
+    """
+    Parse a non-comment line from posted_news.txt.
+    Supports:
+      - Legacy bare URL: `https://...` -> (None, url, "")
+      - New URL + title signature: `https://... | kw1 kw2 ...` -> (None, url, "kw1 kw2 ...")
+      - Per-platform partial marker: `partial:youtube|https://...` (with optional ` | kw...`)
+    """
+    line = raw_line.strip()
+    if not line or line.startswith("#"):
+        return None, "", ""
+
+    platform: Optional[str] = None
+    rest = line
+    if line.startswith(PARTIAL_PREFIX) and "|" in line:
+        head, rest = line.split("|", 1)
+        platform = head[len(PARTIAL_PREFIX):].strip().lower() or None
+        rest = rest.strip()
+
+    if TITLE_SEPARATOR in rest:
+        url_part, sig_part = rest.split(TITLE_SEPARATOR, 1)
+        return platform, url_part.strip(), sig_part.strip()
+    return platform, rest.strip(), ""
+
+
+def _trim_posted_lines(
+    lines: List[str],
+    max_entries: int = MAX_POSTED_ENTRIES,
+) -> List[str]:
+    """Keep at most the most recent `max_entries` non-empty posted records."""
+    non_empty = [l.strip() for l in lines if l.strip()]
+    if len(non_empty) <= max_entries:
+        return non_empty
+    trimmed = non_empty[-max_entries:]
+    logger.info(
+        "Auto-trimmed posted_news history from %d to the most recent %d entries.",
+        len(non_empty),
+        len(trimmed),
+    )
+    return trimmed
 
 
 def load_posted_urls(filepath: str = "posted_news.txt") -> Set[str]:
@@ -84,14 +219,77 @@ def load_posted_urls(filepath: str = "posted_news.txt") -> Set[str]:
     path = Path(filepath)
     if not path.exists():
         return set()
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return {
-        line.strip()
-        for line in lines
-        if line.strip()
-        and not line.strip().startswith("#")
-        and not line.strip().startswith(PARTIAL_PREFIX)
-    }
+    urls: Set[str] = set()
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        platform, url, _ = _parse_posted_line(raw)
+        if platform is None and url:
+            urls.add(url)
+    return urls
+
+
+def load_posted_title_signatures(
+    filepath: str = "posted_news.txt",
+    include_platform: Optional[str] = None,
+) -> List[Tuple[str, Set[str]]]:
+    """
+    Load `(url, keyword_set)` tuples for all fully posted articles (and optionally
+    partially posted entries for `include_platform`), falling back to URL slug keywords
+    for legacy bare-URL lines.
+    """
+    path = Path(filepath)
+    if not path.exists():
+        return []
+    entries: List[Tuple[str, Set[str]]] = []
+    target_plat = include_platform.strip().lower() if include_platform else None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        platform, url, sig = _parse_posted_line(raw)
+        if not url:
+            continue
+        if platform is not None and platform != target_plat:
+            continue
+        tokens = set(normalize_title_keywords(sig)) if sig else _keywords_from_url_slug(url)
+        if len(tokens) >= 2:
+            entries.append((url, tokens))
+    return entries
+
+
+def compute_title_similarity(tokens_a: Set[str], tokens_b: Set[str]) -> Tuple[int, float, float]:
+    """Return `(shared_count, jaccard, overlap_coeff)` between two keyword sets."""
+    if not tokens_a or not tokens_b:
+        return 0, 0.0, 0.0
+    shared = len(tokens_a & tokens_b)
+    if shared == 0:
+        return 0, 0.0, 0.0
+    union = len(tokens_a | tokens_b)
+    jaccard = shared / union
+    overlap = shared / min(len(tokens_a), len(tokens_b))
+    return shared, jaccard, overlap
+
+
+def is_semantic_duplicate_title(
+    candidate_title: str,
+    posted_signatures: List[Tuple[str, Set[str]]],
+    overlap_threshold: float = SEMANTIC_OVERLAP_THRESHOLD,
+    jaccard_threshold: float = SEMANTIC_JACCARD_THRESHOLD,
+) -> Optional[Tuple[str, float, float]]:
+    """
+    Check whether `candidate_title` closely matches any recently posted headline.
+    Returns `(matched_url, jaccard, overlap)` if duplicate, otherwise None.
+    """
+    cand_tokens = set(normalize_title_keywords(candidate_title))
+    if len(cand_tokens) < 2:
+        return None
+
+    for posted_url, posted_tokens in reversed(posted_signatures):
+        shared, jaccard, overlap = compute_title_similarity(cand_tokens, posted_tokens)
+        if shared >= SEMANTIC_MIN_SHARED_TOKENS and (
+            overlap >= overlap_threshold or jaccard >= jaccard_threshold
+        ):
+            return posted_url, jaccard, overlap
+        if shared >= 2 and jaccard >= jaccard_threshold and min(len(cand_tokens), len(posted_tokens)) <= 3:
+            return posted_url, jaccard, overlap
+
+    return None
 
 
 def load_platform_posted_urls(filepath: str = "posted_news.txt") -> Dict[str, Set[str]]:
@@ -105,14 +303,9 @@ def load_platform_posted_urls(filepath: str = "posted_news.txt") -> Dict[str, Se
     if not path.exists():
         return platform_map
     for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line.startswith(PARTIAL_PREFIX) or "|" not in line:
-            continue
-        head, url = line.split("|", 1)
-        platform = head[len(PARTIAL_PREFIX):].strip().lower()
-        clean_url = url.strip()
-        if platform and clean_url:
-            platform_map.setdefault(platform, set()).add(clean_url)
+        platform, url, _ = _parse_posted_line(raw)
+        if platform and url:
+            platform_map.setdefault(platform, set()).add(url)
     return platform_map
 
 
@@ -120,6 +313,8 @@ def mark_platform_posted(
     url: str,
     platform: str,
     filepath: str = "posted_news.txt",
+    title: str = "",
+    max_entries: int = MAX_POSTED_ENTRIES,
 ) -> None:
     """Record that `url` succeeded on a single `platform` (`facebook` or `youtube`)."""
     clean_url = url.strip()
@@ -128,37 +323,60 @@ def mark_platform_posted(
         return
     if clean_url in load_posted_urls(filepath):
         return
+    sig = build_title_signature(title)
     marker = f"{PARTIAL_PREFIX}{clean_platform}|{clean_url}"
+    if sig:
+        marker = f"{marker}{TITLE_SEPARATOR}{sig}"
+
     path = Path(filepath)
     existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    if marker in {l.strip() for l in existing_lines}:
-        return
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(f"{marker}\n")
+    cleaned = [
+        l.strip()
+        for l in existing_lines
+        if l.strip()
+        and not (
+            _parse_posted_line(l)[0] == clean_platform
+            and _parse_posted_line(l)[1] == clean_url
+        )
+    ]
+    cleaned.append(marker)
+    trimmed = _trim_posted_lines(cleaned, max_entries=max_entries)
+    path.write_text("\n".join(trimmed) + ("\n" if trimmed else ""), encoding="utf-8")
     logger.info("Recorded partial %s publish in %s: %s", clean_platform, filepath, clean_url)
 
 
-def mark_as_posted(url: str, filepath: str = "posted_news.txt") -> None:
+def mark_as_posted(
+    url: str,
+    filepath: str = "posted_news.txt",
+    title: str = "",
+    max_entries: int = MAX_POSTED_ENTRIES,
+) -> None:
     """
-    Record an article URL as fully posted across all target platforms, collapsing any
-    prior `partial:<platform>|<url>` markers for the same URL.
+    Record an article URL (+ normalized title keywords for semantic deduplication)
+    as fully posted, collapsing any prior partial markers for the same URL and
+    auto-trimming the file to the most recent `max_entries` (default 600) records.
     """
     clean_url = url.strip()
     if not clean_url:
         return
+    sig = build_title_signature(title)
+    record = f"{clean_url}{TITLE_SEPARATOR}{sig}" if sig else clean_url
+
     path = Path(filepath)
     existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    cleaned_lines = [
-        l for l in existing_lines
-        if not (
-            l.strip().startswith(PARTIAL_PREFIX)
-            and "|" in l
-            and l.split("|", 1)[1].strip() == clean_url
-        )
-    ]
-    if clean_url not in {l.strip() for l in cleaned_lines}:
-        cleaned_lines.append(clean_url)
-    path.write_text("\n".join(cleaned_lines) + ("\n" if cleaned_lines else ""), encoding="utf-8")
+    cleaned_lines: List[str] = []
+    for raw in existing_lines:
+        if not raw.strip():
+            continue
+        plat, existing_url, _ = _parse_posted_line(raw)
+        if existing_url == clean_url:
+            # Remove any partial markers or older bare record for this same URL
+            continue
+        cleaned_lines.append(raw.strip())
+
+    cleaned_lines.append(record)
+    trimmed = _trim_posted_lines(cleaned_lines, max_entries=max_entries)
+    path.write_text("\n".join(trimmed) + ("\n" if trimmed else ""), encoding="utf-8")
     logger.info("Recorded fully posted URL in %s: %s", filepath, clean_url)
 
 
@@ -218,22 +436,38 @@ def _parse_int(val: Any) -> int:
 
 def _score_editorial_image(width: int, height: int, url: str) -> float:
     """
-    Score candidate image quality for a 1080x780 (~1.38 aspect) editorial photo zone.
-    Favors high resolution, clean non-watermarked URLs, and 4:3 / 1:1 / 3:2 framing.
+    Score candidate image quality for landscape editorial frames (1080x780 FB card = 1.38
+    and 912x484 Reels hero = 1.88). Scores by effective horizontal resolution + aspect-ratio
+    closeness so tall portrait crops of the same width never outrank clean 4:3 / 3:2 / 16:9
+    landscape editorial photos.
     """
     w = width or 600
     h = height or 450
-    area_score = float(min(w, 1600) * min(h, 1200))
     ratio = w / max(1, h)
-    # Bonus for framing close to 1080x780 (~1.38) or square 1:1 (~1.0), slight penalty for extreme strips
-    if 0.95 <= ratio <= 1.55:
-        ratio_mult = 1.35
-    elif 0.72 <= ratio <= 1.85:
+
+    # Prefer clean landscape framing (3:2, 4:3, 16:9) over portrait crops of equal width
+    if 1.28 <= ratio <= 1.62:
+        # Ideal 4:3 (1.33) and 3:2 (1.50) editorial framing
+        ratio_mult = 1.55
+    elif 1.62 < ratio <= 1.88:
+        # Clean 16:9 widescreen (1.78)
+        ratio_mult = 1.42
+    elif 0.95 <= ratio < 1.28:
+        # Square / near-square (1:1)
         ratio_mult = 1.05
+    elif ratio > 1.88:
+        # Ultra-wide banner
+        ratio_mult = 0.72
     else:
-        ratio_mult = 0.65
+        # Portrait (e.g., 3:4 or 9:16) — fallback only when no landscape crop exists
+        ratio_mult = 0.52
+
+    # Base score scales primarily with width (clamped at 1600px) plus slight tie-break on height
+    res_score = float(min(w, 1600)) + float(min(h, 900)) * 0.08
+    # Small preference for ratio closest to 1.45 (3:2 / 4:3 sweet spot for both FB and Reels)
+    closeness_bonus = max(0.0, 20.0 - abs(ratio - 1.45) * 25.0)
     watermark_mult = 0.45 if "watermark" in url.lower() else 1.0
-    return area_score * ratio_mult * watermark_mult
+    return (res_score * ratio_mult + closeness_bonus) * watermark_mult
 
 
 def extract_rss_image_url(entry: Any, base_url: str = "") -> Tuple[Optional[str], int]:
@@ -468,7 +702,16 @@ def _find_latest_unposted_entry(
     posted_urls = load_posted_urls(posted_file)
     if skip_platform:
         posted_urls |= load_platform_posted_urls(posted_file).get(skip_platform.lower(), set())
-    logger.info("Loaded %d previously posted URL(s) from %s.", len(posted_urls), posted_file)
+    posted_signatures = load_posted_title_signatures(
+        posted_file,
+        include_platform=skip_platform,
+    )
+    logger.info(
+        "Loaded %d posted URL(s) and %d headline signature(s) from %s.",
+        len(posted_urls),
+        len(posted_signatures),
+        posted_file,
+    )
 
     for source_name, feed_url in RSS_FEEDS:
         try:
@@ -493,6 +736,20 @@ def _find_latest_unposted_entry(
                 continue
 
             if link in posted_urls:
+                continue
+
+            dup_match = is_semantic_duplicate_title(title, posted_signatures)
+            if dup_match:
+                matched_url, jaccard, overlap = dup_match
+                logger.info(
+                    "Skipping semantic duplicate story from %s: '%s' "
+                    "(matches %s; jaccard=%.2f, overlap=%.2f).",
+                    source_name,
+                    title,
+                    matched_url,
+                    jaccard,
+                    overlap,
+                )
                 continue
 
             summary = _clean_html(

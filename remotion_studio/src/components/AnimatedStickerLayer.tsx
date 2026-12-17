@@ -81,35 +81,49 @@ export function computeCueSchedule(
 
 // ---------- FULL-BLEED KEN BURNS REAL NEWS PHOTO HERO ----------
 
+const SLIDE_TINT_OVERLAYS = [
+  "linear-gradient(135deg, rgba(20, 184, 166, 0.08) 0%, transparent 55%, rgba(15, 23, 42, 0.25) 100%)",
+  "linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, transparent 50%, rgba(15, 23, 42, 0.30) 100%)",
+  "linear-gradient(135deg, rgba(56, 189, 248, 0.12) 0%, transparent 50%, rgba(15, 23, 42, 0.28) 100%)",
+  "linear-gradient(135deg, rgba(251, 113, 133, 0.11) 0%, transparent 50%, rgba(15, 23, 42, 0.30) 100%)",
+];
+
 const NewsPhotoHero: React.FC<{
   newsPhotoFile: string;
   slideNumber: number;
   trend: TrendDirection;
-  statValue: string;
   frame: number;
   fps: number;
-}> = ({ newsPhotoFile, slideNumber, trend, statValue, frame, fps }) => {
-  // Smooth alternating Ken Burns motion per slide
-  const mode = slideNumber % 3;
-  const progress = interpolate(frame, [0, 240], [0, 1], {
+}> = ({ newsPhotoFile, slideNumber, trend, frame, fps }) => {
+  // Varied, gentle Ken Burns motion per slide with mathematically safe pan bounds
+  // so object-fit: cover + object-position: center NEVER exposes blank edges.
+  const mode = (slideNumber - 1) % 4;
+  const progress = interpolate(frame, [0, 220], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
   const scale =
-    mode === 1
-      ? interpolate(progress, [0, 1], [1.04, 1.17])
+    mode === 0
+      ? interpolate(progress, [0, 1], [1.02, 1.08])
+      : mode === 1
+      ? interpolate(progress, [0, 1], [1.08, 1.02])
       : mode === 2
-      ? interpolate(progress, [0, 1], [1.16, 1.05])
-      : interpolate(progress, [0, 1], [1.06, 1.18]);
+      ? interpolate(progress, [0, 1], [1.03, 1.09])
+      : interpolate(progress, [0, 1], [1.09, 1.03]);
   const panX =
-    mode === 1
-      ? interpolate(progress, [0, 1], [0, -24])
+    mode === 0
+      ? interpolate(progress, [0, 1], [4, -4])
+      : mode === 1
+      ? interpolate(progress, [0, 1], [-4, 4])
       : mode === 2
-      ? interpolate(progress, [0, 1], [-18, 18])
-      : interpolate(progress, [0, 1], [14, -14]);
-  const panY = interpolate(progress, [0, 1], [4, -12]);
+      ? interpolate(progress, [0, 1], [5, -3])
+      : interpolate(progress, [0, 1], [-3, 5]);
+  const panY =
+    mode % 2 === 0
+      ? interpolate(progress, [0, 1], [3, -3])
+      : interpolate(progress, [0, 1], [-3, 3]);
 
-  const scanY = (frame * 5) % 580;
+  const scanY = (frame * 4.5) % 484;
   const stampSpring = spring({
     frame: Math.max(0, frame - 4),
     fps,
@@ -137,9 +151,24 @@ const NewsPhotoHero: React.FC<{
           width: "100%",
           height: "100%",
           objectFit: "cover",
-          objectPosition: "50% 24%",
+          objectPosition: "center",
           transform: `scale(${scale}) translate(${panX}px, ${panY}px)`,
-          filter: "contrast(1.08) saturate(1.08)",
+          transformOrigin: "center center",
+          filter:
+            mode === 1
+              ? "contrast(1.09) saturate(1.10)"
+              : mode === 2
+              ? "contrast(1.08) saturate(1.04) brightness(0.98)"
+              : "contrast(1.07) saturate(1.07)",
+        }}
+      />
+
+      {/* Subtle per-slide editorial tint so reused main story photos feel fresh across slides */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          background: SLIDE_TINT_OVERLAYS[mode],
         }}
       />
 
@@ -149,7 +178,7 @@ const NewsPhotoHero: React.FC<{
           position: "absolute",
           inset: 0,
           background:
-            "linear-gradient(180deg, rgba(7,12,24,0.48) 0%, rgba(7,12,24,0.08) 38%, rgba(7,12,24,0.18) 68%, rgba(7,12,24,0.78) 100%)",
+            "linear-gradient(180deg, rgba(7,12,24,0.42) 0%, rgba(7,12,24,0.05) 35%, rgba(7,12,24,0.12) 68%, rgba(7,12,24,0.72) 100%)",
         }}
       />
 
@@ -162,24 +191,24 @@ const NewsPhotoHero: React.FC<{
           top: scanY,
           height: 3,
           background:
-            "linear-gradient(90deg, transparent, rgba(45, 212, 191, 0.45), transparent)",
+            "linear-gradient(90deg, transparent, rgba(45, 212, 191, 0.36), transparent)",
         }}
       />
 
-      {/* Glowing Top-Left Trend / Stat Stamp Overlay */}
+      {/* Clean Top-Left Status Stamp (no duplicate stat figure) */}
       <div
         style={{
           position: "absolute",
-          top: 22,
-          left: 24,
+          top: 18,
+          left: 20,
           display: "inline-flex",
           alignItems: "center",
-          gap: 10,
-          padding: "10px 20px",
+          gap: 8,
+          padding: "7px 16px",
           borderRadius: 999,
-          background: "rgba(9, 15, 30, 0.86)",
-          border: `2.5px solid ${trendColor}`,
-          boxShadow: `0 8px 24px rgba(0,0,0,0.5), 0 0 20px ${trendColor}44`,
+          background: "rgba(9, 15, 30, 0.84)",
+          border: `2px solid ${trendColor}`,
+          boxShadow: `0 6px 18px rgba(0,0,0,0.45), 0 0 16px ${trendColor}38`,
           transform: `scale(${stampSpring})`,
         }}
       >
@@ -187,12 +216,12 @@ const NewsPhotoHero: React.FC<{
           style={{
             fontFamily: FONTS.display,
             fontWeight: 800,
-            fontSize: 22,
+            fontSize: 19,
             color: trendColor,
             letterSpacing: "0.08em",
           }}
         >
-          {statValue ? `${statValue}  •  ${trendLabel}` : trendLabel}
+          {trendLabel}
         </span>
       </div>
     </div>
@@ -1001,12 +1030,14 @@ function renderCartoonScene(
 interface HeroVisualStageProps {
   slide: InfographicSlide;
   slideNumber: number;
+  source: string;
   newsPhotoFile?: string;
 }
 
 export const HeroVisualStage: React.FC<HeroVisualStageProps> = ({
   slide,
   slideNumber,
+  source,
   newsPhotoFile,
 }) => {
   const frame = useCurrentFrame();
@@ -1014,38 +1045,49 @@ export const HeroVisualStage: React.FC<HeroVisualStageProps> = ({
 
   const chosenScene: CartoonSceneType = slide.hero_scene || "news_photo_focus";
   const hasPhoto = Boolean(newsPhotoFile);
-  const usePhotoHero = hasPhoto && chosenScene === "news_photo_focus";
-  const tags = (slide.floating_tags || []).slice(0, 3);
+  // Always reuse the story's main article photo across all slides when available
+  // so later slides never drop back to dark abstract vector placeholders.
+  const usePhotoHero = hasPhoto;
+  const sourceLabel = (source || "AUSTRALIAN NEWS").toUpperCase();
 
   return (
     <div
       style={{
         width: "100%",
-        height: 568,
-        borderRadius: 32,
+        height: 484,
+        borderRadius: 28,
         position: "relative",
         overflow: "hidden",
-        border: `3px solid ${usePhotoHero ? COLORS.amber : COLORS.tealBright}`,
-        boxShadow: `0 22px 54px rgba(0, 0, 0, 0.58), 0 0 36px ${
-          usePhotoHero ? COLORS.amberGlow : COLORS.tealGlow
+        border: `2.5px solid ${slideNumber % 2 === 1 ? COLORS.amber : COLORS.tealBright}`,
+        boxShadow: `0 18px 46px rgba(0, 0, 0, 0.56), 0 0 30px ${
+          slideNumber % 2 === 1 ? COLORS.amberGlow : COLORS.tealGlow
         }`,
         background: COLORS.bgDeep,
       }}
     >
-      {/* Edge-to-Edge Real News Photo (Ken Burns) OR Layered Illustrated Cartoon Scene */}
+      {/* Edge-to-Edge Real News Photo (Ken Burns + Subtle Slide Tint) OR Cartoon Fallback only if no photo */}
       {usePhotoHero && newsPhotoFile ? (
         <NewsPhotoHero
           newsPhotoFile={newsPhotoFile}
           slideNumber={slideNumber}
           trend={slide.trend_direction}
-          statValue={slide.stat_value}
           frame={frame}
           fps={fps}
         />
       ) : (
         <div style={{ position: "absolute", inset: 0 }}>
-          {renderCartoonScene(chosenScene, frame, fps, slide.trend_direction)}
-          {/* Subtle bottom shadow scrim so floating edge tags stay crisp */}
+          <div
+            style={{
+              position: "absolute",
+              top: "50%",
+              left: "50%",
+              width: 976,
+              height: 580,
+              transform: "translate(-50%, -50%) scale(0.94)",
+            }}
+          >
+            {renderCartoonScene(chosenScene, frame, fps, slide.trend_direction)}
+          </div>
           <div
             style={{
               position: "absolute",
@@ -1057,82 +1099,59 @@ export const HeroVisualStage: React.FC<HeroVisualStageProps> = ({
         </div>
       )}
 
-      {/* Animated Broadcast Corner Scan Brackets */}
+      {/* Subtle Broadcast Corner Scan Brackets */}
       <div
         style={{
           position: "absolute",
-          top: 14,
-          left: 16,
-          width: 24,
-          height: 24,
-          borderTop: `3.5px solid ${COLORS.tealBright}`,
-          borderLeft: `3.5px solid ${COLORS.tealBright}`,
+          top: 12,
+          left: 14,
+          width: 22,
+          height: 22,
+          borderTop: `3px solid ${COLORS.tealBright}`,
+          borderLeft: `3px solid ${COLORS.tealBright}`,
           borderTopLeftRadius: 6,
-          opacity: 0.85,
+          opacity: 0.78,
         }}
       />
       <div
         style={{
           position: "absolute",
-          top: 14,
-          right: 16,
-          width: 24,
-          height: 24,
-          borderTop: `3.5px solid ${COLORS.amberBright}`,
-          borderRight: `3.5px solid ${COLORS.amberBright}`,
+          top: 12,
+          right: 14,
+          width: 22,
+          height: 22,
+          borderTop: `3px solid ${COLORS.amberBright}`,
+          borderRight: `3px solid ${COLORS.amberBright}`,
           borderTopRightRadius: 6,
-          opacity: 0.85,
+          opacity: 0.78,
         }}
       />
 
-      {/* Popping Contextual Floating Tag Pills Along Bottom Edge */}
-      {tags.length > 0 && (
-        <div
-          style={{
-            position: "absolute",
-            left: 22,
-            right: 22,
-            bottom: 20,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-          }}
-        >
-          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            {tags.map((tag, idx) => {
-              const pop = spring({
-                frame: Math.max(0, frame - 5 - idx * 5),
-                fps,
-                config: { damping: 10, stiffness: 220 },
-              });
-              const isHighlight = idx === 0;
-              return (
-                <div
-                  key={tag}
-                  style={{
-                    padding: "8px 18px",
-                    borderRadius: 999,
-                    background: isHighlight
-                      ? COLORS.amber
-                      : "rgba(9, 15, 30, 0.88)",
-                    border: `2.5px solid ${isHighlight ? COLORS.white : COLORS.tealBright}`,
-                    boxShadow: "0 8px 20px rgba(0,0,0,0.48)",
-                    fontFamily: FONTS.display,
-                    fontWeight: 800,
-                    fontSize: 21,
-                    color: isHighlight ? COLORS.bgNavy : COLORS.white,
-                    letterSpacing: "0.08em",
-                    transform: `scale(${pop}) translateY(${Math.sin((frame + idx * 14) / 11) * 3}px)`,
-                  }}
-                >
-                  #{tag}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* Subtle Translucent Source / Photo Credit Pill Inside Bottom-Left of Image Box */}
+      <div
+        style={{
+          position: "absolute",
+          left: 16,
+          bottom: 14,
+          padding: "6px 14px",
+          borderRadius: 999,
+          background: "rgba(9, 15, 30, 0.74)",
+          border: "1px solid rgba(148, 163, 184, 0.34)",
+          boxShadow: "0 4px 12px rgba(0, 0, 0, 0.42)",
+          fontFamily: FONTS.body,
+          fontWeight: 600,
+          fontSize: 16,
+          color: "rgba(226, 232, 240, 0.90)",
+          letterSpacing: "0.05em",
+          maxWidth: "88%",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        SOURCE: {sourceLabel}
+        {hasPhoto ? `  •  PHOTO: ${sourceLabel}` : ""}
+      </div>
     </div>
   );
 };

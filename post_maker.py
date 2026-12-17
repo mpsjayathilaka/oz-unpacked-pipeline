@@ -435,18 +435,72 @@ def _create_fallback_top_banner(width: int, height: int) -> Image.Image:
     return canvas
 
 
+def _fit_photo_smart(photo_rgb: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """
+    Fit an editorial news photo cleanly into (target_w, target_h):
+    - Standard ratios (0.85..2.15): centered cover crop (`centering=(0.5, 0.5)`) so
+      logos and central subjects stay framed without getting pushed off-edge.
+    - Extreme ratios (<0.85 tall portrait or >2.15 ultra-wide): contain the full sharp
+      subject centered over a softly dimmed, blurred cover backdrop so zero subject is
+      clipped and zero blank borders appear.
+    """
+    w, h = photo_rgb.size
+    ratio = w / max(1, h)
+
+    if 0.85 <= ratio <= 2.15:
+        return ImageOps.fit(
+            photo_rgb,
+            (target_w, target_h),
+            method=Image.Resampling.LANCZOS,
+            centering=(0.5, 0.5),
+        )
+
+    logger.info(
+        "Extreme photo aspect ratio (%.2f, %dx%d) — using centered contain with blurred backdrop.",
+        ratio,
+        w,
+        h,
+    )
+    backdrop = ImageOps.fit(
+        photo_rgb,
+        (target_w, target_h),
+        method=Image.Resampling.LANCZOS,
+        centering=(0.5, 0.5),
+    )
+    backdrop = backdrop.filter(ImageFilter.GaussianBlur(radius=28))
+    backdrop = ImageEnhance.Brightness(backdrop).enhance(0.55)
+
+    fg = ImageOps.contain(
+        photo_rgb,
+        (target_w, target_h),
+        method=Image.Resampling.LANCZOS,
+    )
+    fg_w, fg_h = fg.size
+    offset_x = (target_w - fg_w) // 2
+    offset_y = (target_h - fg_h) // 2
+
+    canvas = backdrop.convert("RGBA")
+    # Subtle soft drop shadow behind contained photo for editorial depth
+    shadow = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    sdraw.rectangle(
+        [(offset_x, offset_y), (offset_x + fg_w, offset_y + fg_h)],
+        fill=(0, 0, 0, 140),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=14))
+    canvas = Image.alpha_composite(canvas, shadow)
+    canvas.paste(fg.convert("RGBA"), (offset_x, offset_y))
+    return canvas.convert("RGB")
+
+
 def _apply_photo_scrims(photo_rgb: Image.Image) -> Image.Image:
     """
-    Smart-crop photo to 1080x780 (face-safe centering=(0.5, 0.25)), lightly boost
-    contrast (~1.08), add subtle top scrim for badge readability, and apply a
-    smooth multi-stop alpha gradient blending into #0F172A at the bottom.
+    Fit photo cleanly into 1080x780 using centered cover (or blurred-backdrop contain
+    for extreme aspect ratios), lightly boost contrast (~1.08), add subtle top scrim
+    for badge readability, and apply a smooth multi-stop alpha gradient blending into
+    #0F172A at the bottom.
     """
-    fitted = ImageOps.fit(
-        photo_rgb,
-        (CARD_WIDTH, PHOTO_HEIGHT),
-        method=Image.Resampling.LANCZOS,
-        centering=(0.5, 0.25),
-    )
+    fitted = _fit_photo_smart(photo_rgb, CARD_WIDTH, PHOTO_HEIGHT)
     fitted = ImageEnhance.Contrast(fitted).enhance(1.08)
     fitted = ImageEnhance.Color(fitted).enhance(1.04)
 
@@ -838,12 +892,26 @@ def run_post_pipeline() -> int:
         )
         return 0
 
-    # 6. Publish photo post to Facebook Page and record posted URL only on success
+    # 6. Publish photo post to Facebook Page and record posted URL (+ title signature) only on success
     fb_res = publish_photo_post(
         image_path=str(out_path),
         caption=payload["fb_post_caption"],
     )
-    mark_as_posted(article["link"], filepath=POSTED_FILE)
+    metadata_dump["publish_result"] = {
+        "status": "ok",
+        "photo_id": fb_res.get("photo_id"),
+        "post_id": fb_res.get("post_id"),
+        "published": fb_res.get("published", True),
+    }
+    Path(POST_METADATA_FILE).write_text(
+        json.dumps(metadata_dump, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    mark_as_posted(
+        article["link"],
+        filepath=POSTED_FILE,
+        title=article.get("title", ""),
+    )
     logger.info(
         "Published Facebook Editorial Photo Post successfully (post_id=%s).",
         fb_res.get("post_id"),

@@ -7,6 +7,14 @@ import "@fontsource/plus-jakarta-sans/800.css";
 import "flag-icons/css/flag-icons.min.css";
 
 import { OzUnpackedComposition } from "./OzUnpackedComposition";
+import { OzLongformComposition } from "./longform/OzLongformComposition";
+import {
+  LONGFORM_FPS,
+  LONGFORM_HEIGHT,
+  LONGFORM_TRANSITION_FRAMES,
+  LONGFORM_WIDTH,
+  OzLongformProps,
+} from "./longform/types";
 import { FPS, HEIGHT, OzUnpackedProps, WIDTH } from "./types";
 
 const MAX_DURATION_SECONDS = 54;
@@ -104,26 +112,92 @@ const DEFAULT_PROPS: OzUnpackedProps = {
   dateLabel: "17 DEC 2026",
 };
 
+const DEFAULT_LONGFORM_PROPS: OzLongformProps = {
+  topic_id: "australian-power-bills-explained",
+  category: "Cost of Living",
+  topic_title: "Why Australian Power Bills Keep Climbing",
+  theme_accent: "amber",
+  scenes: [
+    {
+      role: "hook",
+      chapter_label: "The Bill Shock",
+      headline: "Why Aussie Power Bills Keep Jumping",
+      subheadline: "Even with solar booming, household bills keep climbing across Australia.",
+      narration: "Have you opened your latest electricity bill and wondered how it jumped again?",
+      chart_type: "bar",
+      chart_title: "Typical Annual Electricity Bill (AUD)",
+      chart_items: [
+        { label: "2021", value: 1450, display_value: "$1,450", highlight: false },
+        { label: "2023", value: 1890, display_value: "$1,890", highlight: false },
+        { label: "2026", value: 2350, display_value: "$2,350", highlight: true },
+      ],
+      key_stat_value: "$2,350",
+      key_stat_label: "Typical Annual Bill",
+      bullet_points: [
+        "Network charges make up nearly half of your bill",
+        "Retail default offers rose sharply over five years",
+      ],
+      badge_tags: ["ENERGY", "COST OF LIVING"],
+      sam_mood: "shocked",
+      sam_note: "Huge bill shock!",
+      audioFile: "",
+      durationSec: 25,
+      durationInFrames: 750,
+      wordTimings: [],
+    },
+  ],
+  bgmFile: "",
+  whooshFile: "",
+  popFile: "",
+  dateLabel: "17 DEC 2026",
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
-    <Composition
-      id="OzUnpackedReel"
-      component={OzUnpackedComposition}
-      durationInFrames={FPS * 30}
-      fps={FPS}
-      width={WIDTH}
-      height={HEIGHT}
-      defaultProps={DEFAULT_PROPS}
-      calculateMetadata={({ props }) => {
-        const audioDur = Number(props.audioDuration) || 25;
-        const clamped = Math.min(Math.max(audioDur + 2.0, 7), MAX_DURATION_SECONDS);
-        return {
-          durationInFrames: Math.ceil(clamped * FPS),
-          fps: FPS,
-          width: WIDTH,
-          height: HEIGHT,
-        };
-      }}
-    />
+    <>
+      <Composition
+        id="OzUnpackedReel"
+        component={OzUnpackedComposition}
+        durationInFrames={FPS * 30}
+        fps={FPS}
+        width={WIDTH}
+        height={HEIGHT}
+        defaultProps={DEFAULT_PROPS}
+        calculateMetadata={({ props }) => {
+          const audioDur = Number(props.audioDuration) || 25;
+          const clamped = Math.min(Math.max(audioDur + 2.0, 7), MAX_DURATION_SECONDS);
+          return {
+            durationInFrames: Math.ceil(clamped * FPS),
+            fps: FPS,
+            width: WIDTH,
+            height: HEIGHT,
+          };
+        }}
+      />
+      <Composition
+        id="OzLongformVideo"
+        component={OzLongformComposition}
+        durationInFrames={LONGFORM_FPS * 180}
+        fps={LONGFORM_FPS}
+        width={LONGFORM_WIDTH}
+        height={LONGFORM_HEIGHT}
+        defaultProps={DEFAULT_LONGFORM_PROPS}
+        calculateMetadata={({ props }) => {
+          const sceneList = Array.isArray(props.scenes) ? props.scenes : [];
+          const sumFrames = sceneList.reduce(
+            (acc, s) => acc + Math.max(60, Number(s.durationInFrames) || 300),
+            0
+          );
+          const overlap = Math.max(0, sceneList.length - 1) * LONGFORM_TRANSITION_FRAMES;
+          const totalFrames = Math.max(90, sumFrames - overlap);
+          return {
+            durationInFrames: totalFrames,
+            fps: LONGFORM_FPS,
+            width: LONGFORM_WIDTH,
+            height: LONGFORM_HEIGHT,
+          };
+        }}
+      />
+    </>
   );
 };

@@ -95,3 +95,30 @@ jobs:
           else
             echo "No changes to posted_news.txt; skipping commit."
           fi
+
+      - name: Send publish summary email (optional)
+        if: success() && steps.mode.outputs.dry_run != 'true'
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
+        run: |
+          python3 notifier.py success \
+            --pipeline photo_post \
+            --metadata post_metadata.json \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Send failure alert (Discord / Telegram, optional)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f notifier.py ]; then
+            python3 notifier.py failure \
+              --workflow "${{ github.workflow }}" \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            echo "notifier.py unavailable; skipping failure alert cleanly."
+          fi

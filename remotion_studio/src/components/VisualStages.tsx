@@ -2,50 +2,15 @@ import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { COLORS, FONTS, InfographicSlide, TrendDirection } from "../types";
 
-interface ParsedStat {
-  hasNumber: boolean;
-  prefix: string;
-  target: number;
-  decimals: number;
-  useCommas: boolean;
-  suffix: string;
+export function getCanonicalStatValue(raw?: string): string {
+  return (raw || "").trim().replace(/\s+/g, " ");
 }
 
-function parseStatValue(raw: string): ParsedStat {
-  const trimmed = (raw || "").trim();
-  const match = trimmed.match(/^([^0-9-+]*)([-+]?[0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/);
-  if (!match) {
-    return { hasNumber: false, prefix: "", target: 0, decimals: 0, useCommas: false, suffix: "" };
-  }
-  const [, prefix, numStr, suffix] = match;
-  const useCommas = numStr.includes(",");
-  const cleanNum = numStr.replace(/,/g, "");
-  const dotIdx = cleanNum.indexOf(".");
-  const decimals = dotIdx >= 0 ? cleanNum.length - dotIdx - 1 : 0;
-  const target = parseFloat(cleanNum);
-  return {
-    hasNumber: Number.isFinite(target),
-    prefix,
-    target: Number.isFinite(target) ? target : 0,
-    decimals,
-    useCommas,
-    suffix,
-  };
-}
-
-function formatAnimatedNumber(parsed: ParsedStat, progress: number): string {
-  const current = parsed.target * progress;
-  const fixed = current.toFixed(parsed.decimals);
-  if (!parsed.useCommas) return `${parsed.prefix}${fixed}${parsed.suffix}`;
-  const parts = fixed.split(".");
-  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return `${parsed.prefix}${parts.join(".")}${parsed.suffix}`;
-}
-
-export const TrendPill: React.FC<{ direction: TrendDirection; statValue?: string }> = ({
-  direction,
-  statValue,
-}) => {
+export const TrendPill: React.FC<{
+  direction: TrendDirection;
+  statValue?: string;
+  hideStatBadge?: boolean;
+}> = ({ direction, statValue, hideStatBadge = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const pop = spring({ frame: Math.max(0, frame - 4), fps, config: { damping: 11, stiffness: 200 } });
@@ -58,22 +23,23 @@ export const TrendPill: React.FC<{ direction: TrendDirection; statValue?: string
   const sym = direction === "up" ? "▲" : direction === "down" ? "▼" : "●";
   const label =
     direction === "up" ? "RISING" : direction === "down" ? "DROPPING" : "KEY FACT";
+  const canonicalStat = getCanonicalStatValue(statValue);
 
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, transform: `scale(${pop})`, transformOrigin: "left center" }}>
-      {statValue && (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", transform: `scale(${pop})`, transformOrigin: "left center" }}>
+      {canonicalStat && !hideStatBadge && (
         <div
           style={{
-            padding: "6px 16px",
+            padding: "5px 15px",
             borderRadius: 999,
             background: COLORS.amber,
             fontFamily: FONTS.display,
             fontWeight: 800,
-            fontSize: 22,
+            fontSize: 21,
             color: COLORS.bgNavy,
           }}
         >
-          {statValue}
+          {canonicalStat}
         </div>
       )}
       <div
@@ -81,13 +47,13 @@ export const TrendPill: React.FC<{ direction: TrendDirection; statValue?: string
           display: "inline-flex",
           alignItems: "center",
           gap: 7,
-          padding: "6px 14px",
+          padding: "5px 14px",
           borderRadius: 999,
           background: `${color}22`,
           border: `2px solid ${color}`,
         }}
       >
-        <span style={{ color, fontSize: 17, fontWeight: 900 }}>{sym}</span>
+        <span style={{ color, fontSize: 16, fontWeight: 900 }}>{sym}</span>
         <span
           style={{
             fontFamily: FONTS.display,
@@ -104,7 +70,7 @@ export const TrendPill: React.FC<{ direction: TrendDirection; statValue?: string
   );
 };
 
-// 1. Animated Mini Bar + Line Chart (Right Column ~310x215)
+// 1. Animated Mini Bar + Line Chart (Right Column ~266x196)
 const MiniTrendChart: React.FC<{ trend: TrendDirection }> = ({ trend }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -119,11 +85,11 @@ const MiniTrendChart: React.FC<{ trend: TrendDirection }> = ({ trend }) => {
   const lineColor = trend === "down" ? COLORS.coral : COLORS.tealBright;
   const peakColor = trend === "down" ? COLORS.coral : COLORS.amber;
 
-  const w = 304;
-  const h = 204;
-  const padX = 24;
-  const baseY = 178;
-  const maxH = 136;
+  const w = 266;
+  const h = 196;
+  const padX = 20;
+  const baseY = 170;
+  const maxH = 128;
   const step = (w - padX * 2) / ratios.length;
 
   const pts = ratios.map((r, i) => ({
@@ -191,29 +157,39 @@ const MiniTrendChart: React.FC<{ trend: TrendDirection }> = ({ trend }) => {
   );
 };
 
-// 2. Animated Radial Gauge + Live Count-Up (or Rising Signal Meter when no number)
+// 2. Animated Radial Gauge bound to the exact canonical statValue (zero intermediate mismatch)
 const MiniStatGauge: React.FC<{ statValue: string; trend: TrendDirection }> = ({
   statValue,
   trend,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const parsed = parseStatValue(statValue);
+  const canonicalStat = getCanonicalStatValue(statValue);
   const accent =
     trend === "down" ? COLORS.coral : trend === "up" ? COLORS.tealBright : COLORS.amberBright;
 
-  if (!parsed.hasNumber) {
+  if (!canonicalStat) {
     return <MiniTrendChart trend={trend} />;
   }
 
-  const countP = spring({ frame: Math.max(0, frame - 3), fps, config: { damping: 20, stiffness: 75 } });
+  const ringP = spring({ frame: Math.max(0, frame - 2), fps, config: { damping: 14, stiffness: 120 } });
+  const textPop = spring({ frame: Math.max(0, frame - 4), fps, config: { damping: 11, stiffness: 210 } });
   const r = 78;
   const circ = 2 * Math.PI * r;
-  const offset = circ * (1 - interpolate(countP, [0, 1], [0, 0.84]));
+  const offset = circ * (1 - interpolate(ringP, [0, 1], [0, 0.84]));
+
+  const statFontSize =
+    canonicalStat.length <= 5
+      ? 42
+      : canonicalStat.length <= 8
+      ? 33
+      : canonicalStat.length <= 12
+      ? 26
+      : 22;
 
   return (
-    <div style={{ width: 210, height: 204, position: "relative", display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <svg width="204" height="204" viewBox="0 0 204 204" style={{ position: "absolute", transform: "rotate(-90deg)" }}>
+    <div style={{ width: 204, height: 200, position: "relative", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width="196" height="196" viewBox="0 0 204 204" style={{ position: "absolute", transform: "rotate(-90deg)" }}>
         <circle cx="102" cy="102" r={r} fill="none" stroke="rgba(148,163,184,0.18)" strokeWidth="12" />
         <circle
           cx="102"
@@ -231,14 +207,20 @@ const MiniStatGauge: React.FC<{ statValue: string; trend: TrendDirection }> = ({
         style={{
           fontFamily: FONTS.display,
           fontWeight: 800,
-          fontSize: statValue.length > 6 ? 36 : 48,
+          fontSize: statFontSize,
+          lineHeight: 1.08,
           color: COLORS.white,
-          textShadow: `0 0 22px ${accent}88`,
+          textShadow: `0 0 20px ${accent}88`,
           textAlign: "center",
+          padding: "0 20px",
+          maxWidth: 162,
+          wordBreak: "break-word",
+          transform: `scale(${0.86 + Math.min(1, textPop) * 0.14})`,
+          opacity: Math.min(1, textPop),
           zIndex: 2,
         }}
       >
-        {formatAnimatedNumber(parsed, Math.min(1, countP))}
+        {canonicalStat}
       </div>
     </div>
   );
@@ -267,8 +249,8 @@ const MiniAustraliaMap: React.FC<{ text: string }> = ({ text }) => {
   const ping = (frame % 40) / 40;
 
   return (
-    <div style={{ width: 280, height: 204, position: "relative", display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <svg width="265" height="200" viewBox="0 0 430 340">
+    <div style={{ width: 256, height: 196, position: "relative", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width="248" height="190" viewBox="0 0 430 340">
         <path
           d="M188 50 L215 40 L248 56 L262 84 L290 88 L302 52 L318 68 L334 114 L362 152 L372 192 L352 232 L322 260 L292 256 L264 236 L246 218 L216 206 L176 212 L134 230 L96 226 L80 198 L72 152 L96 112 L144 92 L176 74 Z"
           fill="rgba(20, 184, 166, 0.34)"
@@ -313,7 +295,7 @@ const MiniFlagWidget: React.FC<{ countries: string[] }> = ({ countries }) => {
   const list = countries.length > 0 ? countries.slice(0, 2) : ["AU"];
 
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 16, width: 300, height: 200 }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, width: 266, height: 194 }}>
       {list.map((code, idx) => {
         const enter = spring({ frame: Math.max(0, frame - idx * 5), fps, config: { damping: 10, stiffness: 180 } });
         const floatY = Math.sin((frame + idx * 14) / 11) * 6;
@@ -322,8 +304,8 @@ const MiniFlagWidget: React.FC<{ countries: string[] }> = ({ countries }) => {
           <div
             key={code}
             style={{
-              padding: "14px 16px",
-              borderRadius: 22,
+              padding: "12px 14px",
+              borderRadius: 20,
               background: "rgba(15, 23, 42, 0.92)",
               border: `3px solid ${isAU ? COLORS.amber : COLORS.tealBright}`,
               display: "flex",
@@ -335,9 +317,9 @@ const MiniFlagWidget: React.FC<{ countries: string[] }> = ({ countries }) => {
           >
             <span
               className={`fi fi-${code.toLowerCase()}`}
-              style={{ width: list.length === 1 ? 120 : 92, height: list.length === 1 ? 86 : 66, borderRadius: 10, display: "block" }}
+              style={{ width: list.length === 1 ? 112 : 84, height: list.length === 1 ? 80 : 60, borderRadius: 10, display: "block" }}
             />
-            <span style={{ fontFamily: FONTS.display, fontWeight: 800, fontSize: 20, color: isAU ? COLORS.amberBright : COLORS.white }}>
+            <span style={{ fontFamily: FONTS.display, fontWeight: 800, fontSize: 19, color: isAU ? COLORS.amberBright : COLORS.white }}>
               {code}
             </span>
           </div>
@@ -356,8 +338,8 @@ const MiniAlertMeter: React.FC<{ trend: TrendDirection }> = ({ trend }) => {
   const col = trend === "down" ? COLORS.coral : COLORS.amber;
 
   return (
-    <div style={{ width: 295, height: 204, display: "flex", alignItems: "center", justifyContent: "center", gap: 18 }}>
-      <svg width="128" height="128" viewBox="0 0 128 128">
+    <div style={{ width: 266, height: 196, display: "flex", alignItems: "center", justifyContent: "center", gap: 14 }}>
+      <svg width="116" height="116" viewBox="0 0 128 128">
         <circle cx="64" cy="64" r="52" fill="none" stroke={col} strokeWidth="4" strokeDasharray="14 10" transform={`rotate(${spin}, 64, 64)`} />
         <circle cx="64" cy="64" r="36" fill={`${col}28`} stroke={col} strokeWidth="3.5" />
         <polygon points="64,38 86,78 42,78" fill={col} stroke={COLORS.white} strokeWidth="2.5" strokeLinejoin="round" />

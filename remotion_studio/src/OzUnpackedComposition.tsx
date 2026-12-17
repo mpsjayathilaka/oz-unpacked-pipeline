@@ -222,6 +222,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
               <SlideScene
                 slide={s}
                 slideNumber={idx + 1}
+                source={article.source}
                 newsPhotoFile={newsPhotoFile}
               />
             </TransitionSeries.Sequence>
@@ -263,13 +264,13 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
         />
       </div>
 
-      {/* Persistent Top Broadcast Header Bar */}
+      {/* Persistent Top Broadcast Header Bar (Tightened, Safe of Top-Right Icons) */}
       <div
         style={{
           position: "absolute",
-          top: 74,
-          left: 52,
-          right: 52,
+          top: 48,
+          left: 44,
+          right: 124,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -281,18 +282,18 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 14,
-            padding: "11px 22px",
+            gap: 12,
+            padding: "9px 20px",
             borderRadius: 999,
             background: "rgba(15, 23, 42, 0.92)",
             border: `2.5px solid ${COLORS.teal}`,
-            boxShadow: `0 10px 26px rgba(0,0,0,0.45), 0 0 18px ${COLORS.tealGlow}`,
+            boxShadow: `0 8px 22px rgba(0,0,0,0.45), 0 0 16px ${COLORS.tealGlow}`,
           }}
         >
           <div
             style={{
-              width: 14,
-              height: 14,
+              width: 12,
+              height: 12,
               borderRadius: "50%",
               background: COLORS.amber,
               boxShadow: `0 0 12px ${COLORS.amber}`,
@@ -303,7 +304,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: 26,
+              fontSize: 24,
               color: COLORS.white,
               letterSpacing: "0.06em",
             }}
@@ -316,8 +317,8 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 12,
-            padding: "10px 20px",
+            gap: 10,
+            padding: "8px 18px",
             borderRadius: 999,
             background: "rgba(15, 23, 42, 0.84)",
             border: `1.5px solid ${COLORS.borderSlate}`,
@@ -327,7 +328,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
             style={{
               fontFamily: FONTS.display,
               fontWeight: 700,
-              fontSize: 21,
+              fontSize: 19,
               color: COLORS.muted,
               letterSpacing: "0.06em",
             }}
@@ -339,7 +340,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: 21,
+              fontSize: 19,
               color: COLORS.tealBright,
             }}
           >
@@ -349,7 +350,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
         </div>
       </div>
 
-      {/* LOWER FULL-WIDTH HOST COMMENTARY STRIP (2.2x Larger Sam + Speech Bubble + Waveform + Chips) */}
+      {/* LOWER FULL-WIDTH HOST COMMENTARY STRIP (y = 1156..1430 — Leaves Bottom 490px & Right 124px Clear!) */}
       <HostCommentaryStrip
         mood={activeMood}
         isSpeaking={isSpeaking}
@@ -358,58 +359,44 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
         sceneKey={activeStep}
       />
 
-      {/* Centered Lower-Third Word-by-Word Highlighted Kinetic Captions */}
+      {/* Centered Mid-Frame Word-by-Word Highlighted Kinetic Captions (y = 688..830, Well Above Shorts/Reels UI) */}
       <KineticCaptions
         wordTimings={wordTimings}
         scriptFallback={generated.voiceover_script}
         audioDuration={audioDuration}
       />
 
-      {/* Subtle Bottom Source Attribution (Strictly Above Reels/Shorts Bottom UI) */}
+      {/* Subtle Step Progress Dots Tucked Cleanly Above Bottom Safe Zone (y = 1446 -> 464px Clear Below!) */}
       <div
         style={{
           position: "absolute",
-          bottom: 248,
-          left: 52,
-          right: 52,
+          top: 1446,
+          left: 44,
+          right: 124,
           display: "flex",
           alignItems: "center",
-          justifyContent: "space-between",
+          justifyContent: "center",
+          gap: 8,
           zIndex: 25,
           pointerEvents: "none",
         }}
       >
-        <div
-          style={{
-            fontFamily: FONTS.body,
-            fontWeight: 600,
-            fontSize: 22,
-            color: COLORS.muted,
-            letterSpacing: "0.05em",
-          }}
-        >
-          SOURCE: {article.source.toUpperCase()}
-          {newsPhotoFile ? `  •  PHOTO: ${article.source.toUpperCase()}` : ""}
-        </div>
-
-        <div style={{ display: "flex", gap: 8 }}>
-          {Array.from({ length: totalSteps }).map((_, idx) => (
-            <div
-              key={idx}
-              style={{
-                width: idx === activeStep ? 34 : 13,
-                height: 8,
-                borderRadius: 999,
-                background:
-                  idx < activeStep
-                    ? COLORS.teal
-                    : idx === activeStep
-                    ? COLORS.amber
-                    : "rgba(148, 163, 184, 0.35)",
-              }}
-            />
-          ))}
-        </div>
+        {Array.from({ length: totalSteps }).map((_, idx) => (
+          <div
+            key={idx}
+            style={{
+              width: idx === activeStep ? 34 : 12,
+              height: 7,
+              borderRadius: 999,
+              background:
+                idx < activeStep
+                  ? COLORS.teal
+                  : idx === activeStep
+                  ? COLORS.amber
+                  : "rgba(148, 163, 184, 0.35)",
+            }}
+          />
+        ))}
       </div>
     </AbsoluteFill>
   );

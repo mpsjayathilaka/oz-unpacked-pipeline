@@ -12,8 +12,13 @@ metadata.json
 word_timings.json
 post_output.png
 post_metadata.json
+longform_output.mp4
+longform_thumb.png
+longform_metadata.json
+longform_preview_stills/
 remotion_studio/public/media/
 remotion_studio/public/sfx/
+remotion_studio/public/longform/
 remotion_studio/public/news_photo.jpg
 remotion_studio/out/
 slide*.png

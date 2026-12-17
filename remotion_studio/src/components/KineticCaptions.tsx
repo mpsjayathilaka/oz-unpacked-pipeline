@@ -111,13 +111,14 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
     <div
       style={{
         position: "absolute",
-        left: 52,
-        right: 52,
-        bottom: 332, // Centered lower-third, strictly inside Reels & Shorts safe zone
+        left: 44,
+        right: 124, // Clears right 124px Shorts/Reels icons
+        top: 688, // Positioned cleanly between Top Hero Box (y=676) and KEY FACT Card (y=842), ~1,100px above bottom!
+        height: 142,
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        zIndex: 32,
+        zIndex: 34,
         pointerEvents: "none",
       }}
     >
@@ -127,14 +128,14 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
           flexWrap: "wrap",
           justifyContent: "center",
           alignItems: "center",
-          gap: "8px 14px",
-          padding: "20px 32px",
-          borderRadius: 28,
-          background: "rgba(7, 12, 24, 0.94)",
-          border: `2.5px solid rgba(20, 184, 166, 0.62)`,
-          boxShadow: "0 18px 46px rgba(0, 0, 0, 0.68), 0 0 26px rgba(20, 184, 166, 0.22)",
+          gap: "6px 12px",
+          padding: "16px 26px",
+          borderRadius: 24,
+          background: "rgba(7, 12, 24, 0.95)",
+          border: `2.5px solid rgba(20, 184, 166, 0.70)`,
+          boxShadow: "0 14px 36px rgba(0, 0, 0, 0.65), 0 0 24px rgba(20, 184, 166, 0.24)",
           transform: `scale(${0.92 + chunkPop * 0.08})`,
-          maxWidth: 976,
+          maxWidth: 912,
         }}
       >
         {activeChunk.words.map((w, idx) => {
@@ -148,7 +149,7 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
                 config: { damping: 9, stiffness: 320, mass: 0.45 },
               })
             : 0;
-          const wordScale = isSpoken ? 1.0 + wordPop * 0.11 : 1.0;
+          const wordScale = isSpoken ? 1.0 + wordPop * 0.1 : 1.0;
 
           return (
             <span
@@ -156,17 +157,17 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
               style={{
                 fontFamily: FONTS.body,
                 fontWeight: 800,
-                fontSize: 46,
-                lineHeight: 1.15,
-                padding: isSpoken ? "4px 16px" : "4px 6px",
-                borderRadius: 15,
+                fontSize: 41,
+                lineHeight: 1.12,
+                padding: isSpoken ? "4px 14px" : "4px 5px",
+                borderRadius: 14,
                 background: isSpoken ? COLORS.amber : "transparent",
                 color: isSpoken
                   ? COLORS.bgNavy
                   : isPast
                   ? COLORS.white
-                  : "rgba(248, 250, 252, 0.72)",
-                boxShadow: isSpoken ? `0 0 22px ${COLORS.amberGlow}` : "none",
+                  : "rgba(248, 250, 252, 0.78)",
+                boxShadow: isSpoken ? `0 0 20px ${COLORS.amberGlow}` : "none",
                 transform: `scale(${wordScale})`,
                 display: "inline-block",
               }}

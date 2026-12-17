@@ -1,0 +1,174 @@
+name: Oz Unpacked Auto 3-Min Longform Video
+
+on:
+  schedule:
+    # Runs 3 times a week at 08:30 UTC (7:30 PM AEDT / 6:30 PM AEST — peak Australian evening viewing)
+    - cron: "30 8 * * 2,4,0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Generate 16:9 video & thumbnail only without publishing (uploads preview artifacts)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      category:
+        description: "Optional Australian evergreen pillar override (blank = auto-rotate)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: oz-unpacked-longform
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish-longform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: remotion_studio/package-lock.json
+
+      - name: Install FFmpeg, fonts, and headless Chrome libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            fonts-dejavu-core \
+            fonts-liberation \
+            fonts-noto-color-emoji \
+            libnss3 \
+            libatk1.0-0 \
+            libatk-bridge2.0-0 \
+            libcups2 \
+            libdrm2 \
+            libxkbcommon0 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxrandr2 \
+            libgbm1 \
+            libpango-1.0-0 \
+            libcairo2
+          sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Remotion Studio dependencies and Chromium
+        working-directory: remotion_studio
+        run: |
+          npm ci
+          npx remotion browser ensure
+
+      - name: Resolve DRY_RUN mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ vars.DRY_RUN }}" ]; then
+            echo "dry_run=${{ vars.DRY_RUN }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Oz Unpacked 3-Minute 16:9 Long-Form pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+          TTS_VOICE: ${{ vars.TTS_VOICE || 'en-AU-WilliamNeural' }}
+          LONGFORM_CATEGORY: ${{ inputs.category }}
+        run: |
+          if [ -n "$LONGFORM_CATEGORY" ]; then
+            python longform_maker.py --category "$LONGFORM_CATEGORY"
+          else
+            python longform_maker.py
+          fi
+
+      - name: Upload preview artifacts (DRY_RUN mode)
+        if: steps.mode.outputs.dry_run == 'true' && hashFiles('longform_thumb.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: oz-unpacked-longform-preview-${{ github.run_number }}
+          path: |
+            longform_output.mp4
+            longform_thumb.png
+            longform_metadata.json
+          retention-days: 7
+
+      - name: Commit and push updated posted_longform.txt
+        if: steps.mode.outputs.dry_run != 'true'
+        run: |
+          if ! git diff --quiet posted_longform.txt; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add posted_longform.txt
+            git commit -m "chore: record posted long-form evergreen topic [skip ci]"
+            for attempt in 1 2 3; do
+              git pull --rebase origin "${{ github.ref_name }}"
+              if git push origin "HEAD:${{ github.ref_name }}"; then
+                break
+              fi
+              echo "Push attempt $attempt failed; retrying after rebase..."
+              sleep 3
+            done
+          else
+            echo "No changes to posted_longform.txt; skipping commit."
+          fi
+
+      - name: Send publish summary email (optional)
+        if: success() && steps.mode.outputs.dry_run != 'true'
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
+        run: |
+          python3 notifier.py success \
+            --pipeline longform \
+            --metadata longform_metadata.json \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Send failure alert (Discord / Telegram, optional)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f notifier.py ]; then
+            python3 notifier.py failure \
+              --workflow "${{ github.workflow }}" \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            echo "notifier.py unavailable; skipping failure alert cleanly."
+          fi

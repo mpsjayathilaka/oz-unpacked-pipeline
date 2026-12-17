@@ -64,35 +64,35 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
     <div
       style={{
         position: "absolute",
-        left: 52,
-        right: 52,
-        top: 1134, // Cleanly fills the entire lower band between Middle Card (1110) and Captions (1440)!
-        height: 280,
-        borderRadius: 30,
-        padding: "14px 26px 14px 18px",
+        left: 44,
+        right: 124, // Clears right 124px Shorts/Reels action icons
+        top: 1156, // Sits tightly below KEY FACT card (1138) and ends at 1430 -> leaves 490px clear at bottom!
+        height: 274,
+        borderRadius: 26,
+        padding: "12px 22px 12px 14px",
         background:
-          "linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 41, 59, 0.86) 100%)",
+          "linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.88) 100%)",
         border: `2.5px solid ${moodAccent}88`,
-        boxShadow: `0 18px 42px rgba(0, 0, 0, 0.52), 0 0 26px ${moodAccent}22`,
+        boxShadow: `0 16px 38px rgba(0, 0, 0, 0.52), 0 0 22px ${moodAccent}22`,
         display: "flex",
         alignItems: "center",
-        gap: 22,
-        transform: `translateY(${interpolate(enter, [0, 1], [60, 0])}px)`,
+        gap: 18,
+        transform: `translateY(${interpolate(enter, [0, 1], [50, 0])}px)`,
         opacity: enter,
         zIndex: 30,
         pointerEvents: "none",
       }}
     >
-      {/* LEFT: ~2.2x Larger Expressive 2D Host "Sam" */}
+      {/* LEFT: Expressive 2D Host "Sam" */}
       <div
         style={{
-          width: 248,
-          height: 252,
+          width: 222,
+          height: 236,
           flexShrink: 0,
           transform: `translateY(${bobY}px)`,
         }}
       >
-        <svg width="248" height="252" viewBox="0 0 268 280" fill="none">
+        <svg width="222" height="236" viewBox="0 0 268 280" fill="none">
           <defs>
             <radialGradient id="sam-aura-lg" cx="50%" cy="52%" r="50%">
               <stop offset="0%" stopColor={moodAccent} stopOpacity="0.38" />
@@ -279,7 +279,7 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
         </svg>
       </div>
 
-      {/* RIGHT: Speech Bubble + Voice-Reactive Audio Waveform + Topic Context Chips */}
+      {/* RIGHT: Speech Bubble + Voice-Reactive Audio Waveform + Single Topic Context Chips Row */}
       <div
         style={{
           flex: 1,
@@ -287,7 +287,7 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          height: 234,
+          height: 222,
         }}
       >
         {/* Row 1: Comic Speech Bubble Pointing Toward Sam */}
@@ -295,11 +295,11 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
           style={{
             position: "relative",
             alignSelf: "flex-start",
-            padding: "14px 28px",
-            borderRadius: 24,
+            padding: "12px 24px",
+            borderRadius: 22,
             background: COLORS.white,
-            border: `3.5px solid ${moodAccent}`,
-            boxShadow: `0 10px 28px rgba(0, 0, 0, 0.42), 0 0 22px ${moodAccent}44`,
+            border: `3px solid ${moodAccent}`,
+            boxShadow: `0 10px 26px rgba(0, 0, 0, 0.42), 0 0 20px ${moodAccent}44`,
             transform: `scale(${0.9 + Math.min(1, bubblePop) * 0.1})`,
             transformOrigin: "left center",
           }}
@@ -308,21 +308,21 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
           <div
             style={{
               position: "absolute",
-              left: -15,
+              left: -14,
               top: "50%",
               transform: "translateY(-50%)",
               width: 0,
               height: 0,
-              borderTop: "11px solid transparent",
-              borderBottom: "11px solid transparent",
-              borderRight: `15px solid ${moodAccent}`,
+              borderTop: "10px solid transparent",
+              borderBottom: "10px solid transparent",
+              borderRight: `14px solid ${moodAccent}`,
             }}
           />
           <div
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: 34,
+              fontSize: 31,
               color: COLORS.bgNavy,
               lineHeight: 1.08,
             }}
@@ -331,14 +331,14 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Live Voice-Reactive 26-Bar Audio Waveform Cluster */}
+        {/* Row 2: Live Voice-Reactive Audio Waveform Cluster */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 16,
-            padding: "12px 18px",
-            borderRadius: 18,
+            gap: 14,
+            padding: "10px 16px",
+            borderRadius: 16,
             background: "rgba(9, 15, 30, 0.72)",
             border: `1.5px solid ${COLORS.borderSlate}`,
           }}
@@ -347,9 +347,9 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: 17,
+              fontSize: 16,
               color: isSpeaking ? COLORS.amberBright : COLORS.tealBright,
-              letterSpacing: "0.09em",
+              letterSpacing: "0.08em",
               flexShrink: 0,
             }}
           >
@@ -362,11 +362,11 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              height: 44,
+              height: 38,
               gap: 5,
             }}
           >
-            {Array.from({ length: 24 }).map((_, i) => {
+            {Array.from({ length: 20 }).map((_, i) => {
               const wave = isSpeaking
                 ? 0.22 +
                   0.78 *
@@ -375,7 +375,7 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
                         Math.cos(frame * 0.21 + i * 0.35)
                     )
                 : 0.18 + 0.12 * Math.abs(Math.sin(frame * 0.12 + i * 0.5));
-              const barH = Math.max(7, Math.round(wave * 42));
+              const barH = Math.max(7, Math.round(wave * 36));
               return (
                 <div
                   key={i}
@@ -397,13 +397,13 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
           </div>
         </div>
 
-        {/* Row 3: Topic Context Ticker Chips */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "nowrap", overflow: "hidden" }}>
+        {/* Row 3: Single Topic Context Ticker Chips (no duplicate hashtags on hero image) */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "nowrap", overflow: "hidden" }}>
           <span
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: 16,
+              fontSize: 15,
               color: COLORS.muted,
               letterSpacing: "0.08em",
               flexShrink: 0,
@@ -415,13 +415,13 @@ export const HostCommentaryStrip: React.FC<HostCommentaryStripProps> = ({
             <div
               key={tag}
               style={{
-                padding: "7px 15px",
+                padding: "6px 13px",
                 borderRadius: 999,
                 background: idx === 0 ? `${COLORS.teal}2A` : "rgba(15, 23, 42, 0.85)",
                 border: `1.5px solid ${idx === 0 ? COLORS.tealBright : COLORS.borderSlate}`,
                 fontFamily: FONTS.display,
                 fontWeight: 700,
-                fontSize: 18,
+                fontSize: 17,
                 color: idx === 0 ? COLORS.tealBright : COLORS.white,
                 whiteSpace: "nowrap",
               }}

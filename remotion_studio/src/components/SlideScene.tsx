@@ -3,17 +3,19 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { COLORS, FONTS, InfographicSlide } from "../types";
 import { FlagBadgeStrip } from "./AnimatedFlags";
 import { HeroVisualStage } from "./AnimatedStickerLayer";
-import { MiniDataWidget, TrendPill } from "./VisualStages";
+import { getCanonicalStatValue, MiniDataWidget, TrendPill } from "./VisualStages";
 
 interface SlideSceneProps {
   slide: InfographicSlide;
   slideNumber: number;
+  source: string;
   newsPhotoFile?: string;
 }
 
 export const SlideScene: React.FC<SlideSceneProps> = ({
   slide,
   slideNumber,
+  source,
   newsPhotoFile,
 }) => {
   const frame = useCurrentFrame();
@@ -44,47 +46,54 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
       ? COLORS.amber
       : COLORS.tealBright;
 
+  const canonicalStat = getCanonicalStatValue(slide.stat_value);
+  // When MiniStatGauge renders the canonical stat prominently inside the ring,
+  // avoid showing a redundant stat badge on TrendPill so numbers stay clean & consistent.
+  const ringDisplaysStat = slide.visual_type === "stat_counter" && Boolean(canonicalStat);
+
   return (
     <AbsoluteFill
       style={{
-        padding: "156px 52px 0 52px",
+        // Strictly honors right 124px safe zone (x=44..956, width=912px) for Shorts/Reels action icons
+        padding: "120px 124px 0 44px",
         display: "flex",
         flexDirection: "column",
       }}
     >
-      {/* Ultra-Tight Header Row: POINT Pill + Single-Line Title + Country Flag */}
+      {/* Compact Header Row (y = 120..180): POINT Pill + Single-Line Title + Country Flag */}
       <div
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 14,
-          height: 82,
-          marginBottom: 14,
-          transform: `translateY(${interpolate(headerSpring, [0, 1], [-16, 0])}px)`,
+          gap: 12,
+          height: 60,
+          marginBottom: 12,
+          transform: `translateY(${interpolate(headerSpring, [0, 1], [-14, 0])}px)`,
           opacity: headerSpring,
+          flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 14, flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1, minWidth: 0 }}>
           <div
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 9,
-              padding: "8px 18px",
+              gap: 8,
+              padding: "6px 15px",
               borderRadius: 999,
               background: "rgba(30, 41, 59, 0.94)",
               border: `2.5px solid ${COLORS.amber}`,
-              boxShadow: `0 6px 18px ${COLORS.amberGlow}`,
+              boxShadow: `0 6px 16px ${COLORS.amberGlow}`,
               flexShrink: 0,
             }}
           >
-            <span style={{ width: 9, height: 9, borderRadius: "50%", background: COLORS.amberBright }} />
+            <span style={{ width: 8, height: 8, borderRadius: "50%", background: COLORS.amberBright }} />
             <span
               style={{
                 fontFamily: FONTS.display,
                 fontWeight: 800,
-                fontSize: 21,
+                fontSize: 20,
                 color: COLORS.amberBright,
                 letterSpacing: "0.08em",
               }}
@@ -97,7 +106,7 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: slide.title.length > 22 ? 36 : 42,
+              fontSize: slide.title.length > 22 ? 32 : 37,
               lineHeight: 1.05,
               color: COLORS.white,
               textTransform: "uppercase",
@@ -105,7 +114,7 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
-              textShadow: "0 4px 16px rgba(0,0,0,0.45)",
+              textShadow: "0 4px 14px rgba(0,0,0,0.45)",
             }}
           >
             {slide.title}
@@ -119,11 +128,11 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
         )}
       </div>
 
-      {/* UPPER FULL-BLEED HERO STAGE (~568px tall: Ken Burns News Photo OR Layered Cartoon Scene) */}
+      {/* UPPER FULL-BLEED HERO STAGE (y = 192..676, height = 484px) */}
       <div
         style={{
           width: "100%",
-          transform: `scale(${0.96 + heroSpring * 0.04})`,
+          transform: `scale(${0.97 + heroSpring * 0.03})`,
           opacity: heroSpring,
           flexShrink: 0,
         }}
@@ -131,29 +140,32 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
         <HeroVisualStage
           slide={slide}
           slideNumber={slideNumber}
+          source={source}
           newsPhotoFile={newsPhotoFile}
         />
       </div>
 
-      {/* MIDDLE DENSE 2-COLUMN EDITORIAL DATA CARD (y = ~842..1110, height = 264px) */}
+      {/* RESERVED 166px SLOT (y = 676..842) FOR DYNAMIC WORD-HIGHLIGHTED CAPTIONS */}
+
+      {/* MIDDLE DENSE 2-COLUMN EDITORIAL DATA CARD (y = 842..1138, height = 296px) */}
       <div
         style={{
-          marginTop: 22,
+          marginTop: 166,
           width: "100%",
-          height: 264,
-          borderRadius: 28,
-          padding: "20px 26px",
+          height: 296,
+          borderRadius: 26,
+          padding: "20px 24px",
           background:
-            "linear-gradient(145deg, rgba(30, 41, 59, 0.94) 0%, rgba(15, 23, 42, 0.97) 100%)",
+            "linear-gradient(145deg, rgba(30, 41, 59, 0.95) 0%, rgba(15, 23, 42, 0.98) 100%)",
           border: `2.5px solid ${borderAccent}`,
-          boxShadow: `0 18px 44px rgba(0, 0, 0, 0.52), 0 0 26px ${borderAccent}28`,
+          boxShadow: `0 16px 40px rgba(0, 0, 0, 0.52), 0 0 24px ${borderAccent}26`,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 22,
+          gap: 18,
           position: "relative",
           overflow: "hidden",
-          transform: `translateY(${interpolate(cardSpring, [0, 1], [26, 0])}px)`,
+          transform: `translateY(${interpolate(cardSpring, [0, 1], [22, 0])}px)`,
           opacity: cardSpring,
           flexShrink: 0,
         }}
@@ -163,8 +175,8 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
           style={{
             position: "absolute",
             top: 0,
-            left: 34,
-            width: 140,
+            left: 28,
+            width: 132,
             height: 5,
             borderBottomLeftRadius: 5,
             borderBottomRightRadius: 5,
@@ -172,7 +184,7 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
           }}
         />
 
-        {/* LEFT COLUMN (~64%): Badge/Stat + Bold Headline + Crisp Subtext */}
+        {/* LEFT COLUMN (~66%): Trend/Stat Pill + Bold Headline + High-Contrast Readable Subtext */}
         <div
           style={{
             flex: 1,
@@ -180,16 +192,20 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
-            gap: 12,
+            gap: 11,
           }}
         >
-          <TrendPill direction={slide.trend_direction} statValue={slide.stat_value} />
+          <TrendPill
+            direction={slide.trend_direction}
+            statValue={canonicalStat}
+            hideStatBadge={ringDisplaysStat}
+          />
 
           <div
             style={{
               fontFamily: FONTS.display,
               fontWeight: 800,
-              fontSize: slide.key_stat_or_point.length > 26 ? 34 : 40,
+              fontSize: slide.key_stat_or_point.length > 26 ? 33 : 38,
               lineHeight: 1.12,
               color: COLORS.white,
             }}
@@ -200,10 +216,10 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
           <div
             style={{
               fontFamily: FONTS.body,
-              fontWeight: 600,
-              fontSize: 25,
+              fontWeight: 700,
+              fontSize: 29,
               lineHeight: 1.28,
-              color: "#CBD5E1",
+              color: "#F1F5F9",
             }}
           >
             {slide.subtext}
@@ -220,11 +236,11 @@ export const SlideScene: React.FC<SlideSceneProps> = ({
           }}
         />
 
-        {/* RIGHT COLUMN (~36%): Lively Animated SVG Mini-Chart / Gauge / Map */}
+        {/* RIGHT COLUMN (~34%): Consistent Animated SVG Mini-Chart / Gauge / Map */}
         <div
           style={{
-            width: 312,
-            height: 214,
+            width: 268,
+            height: 204,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",

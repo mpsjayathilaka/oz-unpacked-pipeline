@@ -47,39 +47,43 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const photoZoom = interpolate(frame, [0, 45], [1.06, 1.18], {
+  const photoZoom = interpolate(frame, [0, 45], [1.02, 1.08], {
     extrapolateRight: "clamp",
   });
 
   const words = hook.split(/\s+/).filter(Boolean);
+  const sourceLabel = (source || "AUSTRALIAN NEWS").toUpperCase();
 
   return (
     <AbsoluteFill
       style={{
-        padding: "162px 52px 0 52px",
+        // Matches SlideScene safe zone pixel-for-pixel (left=44, right=124 -> width=912)
+        padding: "120px 124px 0 44px",
         display: "flex",
         flexDirection: "column",
         alignItems: "flex-start",
       }}
     >
-      {/* Top Stamp + Country Flag Row */}
+      {/* Top Stamp + Country Flag Row (y = 120..180) */}
       <div
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           width: "100%",
-          marginBottom: 22,
+          height: 60,
+          marginBottom: 12,
+          flexShrink: 0,
         }}
       >
         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
           <div
             style={{
               position: "absolute",
-              inset: -12,
+              inset: -10,
               borderRadius: 999,
               border: `3px solid ${COLORS.amberBright}`,
-              transform: `scale(${0.86 + shockP * 0.5})`,
+              transform: `scale(${0.86 + shockP * 0.45})`,
               opacity: (1 - shockP) * 0.85,
             }}
           />
@@ -87,18 +91,18 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 12,
-              padding: "12px 26px",
+              gap: 10,
+              padding: "9px 22px",
               borderRadius: 999,
               background: `linear-gradient(90deg, ${COLORS.amber}, #F97316)`,
-              boxShadow: `0 0 34px ${COLORS.amberGlow}, 0 10px 26px rgba(0,0,0,0.5)`,
+              boxShadow: `0 0 30px ${COLORS.amberGlow}, 0 8px 22px rgba(0,0,0,0.48)`,
               transform: `scale(${stampScale}) rotate(${stampRotate}deg)`,
             }}
           >
             <div
               style={{
-                width: 13,
-                height: 13,
+                width: 11,
+                height: 11,
                 borderRadius: "50%",
                 background: COLORS.bgNavy,
                 transform: `scale(${0.8 + 0.35 * Math.abs(Math.sin(frame / 3))})`,
@@ -108,9 +112,9 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
               style={{
                 fontFamily: FONTS.display,
                 fontWeight: 800,
-                fontSize: 25,
+                fontSize: 22,
                 color: COLORS.bgNavy,
-                letterSpacing: "0.09em",
+                letterSpacing: "0.08em",
               }}
             >
               OZ UNPACKED • BREAKING
@@ -123,17 +127,17 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
         )}
       </div>
 
-      {/* Full-Bleed Real News Photo Preview Strip (or Branded Australia Visual) */}
+      {/* Full-Bleed Real News Photo Preview (y = 192..676, height = 484px — exact match to SlideScene) */}
       <div
         style={{
           width: "100%",
-          height: 430,
-          borderRadius: 32,
+          height: 484,
+          borderRadius: 28,
           overflow: "hidden",
           position: "relative",
-          border: `3px solid ${COLORS.amber}`,
-          boxShadow: `0 22px 54px rgba(0,0,0,0.6), 0 0 36px ${COLORS.amberGlow}`,
-          marginBottom: 22,
+          border: `2.5px solid ${COLORS.amber}`,
+          boxShadow: `0 18px 46px rgba(0,0,0,0.58), 0 0 32px ${COLORS.amberGlow}`,
+          flexShrink: 0,
         }}
       >
         {newsPhotoFile ? (
@@ -143,9 +147,10 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
               width: "100%",
               height: "100%",
               objectFit: "cover",
-              objectPosition: "50% 24%",
+              objectPosition: "center",
               transform: `scale(${photoZoom})`,
-              filter: "contrast(1.1) saturate(1.1)",
+              transformOrigin: "center center",
+              filter: "contrast(1.08) saturate(1.08)",
             }}
           />
         ) : (
@@ -159,7 +164,7 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
               justifyContent: "center",
             }}
           >
-            <svg width="380" height="300" viewBox="0 0 430 350">
+            <svg width="360" height="280" viewBox="0 0 430 350">
               <path
                 d="M188 50 L215 40 L248 56 L262 84 L290 88 L302 52 L318 68 L334 114 L362 152 L372 192 L352 232 L322 260 L292 256 L264 236 L246 218 L216 206 L176 212 L134 230 L96 226 L80 198 L72 152 L96 112 L144 92 L176 74 Z"
                 fill="rgba(245, 158, 11, 0.25)"
@@ -174,46 +179,50 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
             position: "absolute",
             inset: 0,
             background:
-              "linear-gradient(180deg, rgba(7,12,24,0.18) 0%, transparent 45%, rgba(7,12,24,0.72) 100%)",
+              "linear-gradient(180deg, rgba(7,12,24,0.16) 0%, transparent 42%, rgba(7,12,24,0.72) 100%)",
           }}
         />
+        {/* Subtle Translucent Credit Pill Inside Bottom-Left of Photo Box */}
         <div
           style={{
             position: "absolute",
-            bottom: 18,
-            left: 24,
-            padding: "8px 18px",
+            bottom: 14,
+            left: 16,
+            padding: "6px 14px",
             borderRadius: 999,
-            background: "rgba(9, 15, 30, 0.88)",
-            border: `2px solid ${COLORS.tealBright}`,
-            fontFamily: FONTS.display,
-            fontWeight: 800,
-            fontSize: 20,
-            color: COLORS.tealBright,
-            letterSpacing: "0.08em",
+            background: "rgba(9, 15, 30, 0.74)",
+            border: "1px solid rgba(148, 163, 184, 0.34)",
+            fontFamily: FONTS.body,
+            fontWeight: 600,
+            fontSize: 16,
+            color: "rgba(226, 232, 240, 0.90)",
+            letterSpacing: "0.05em",
           }}
         >
-          UNPACKED IN SECONDS • VIA {source.toUpperCase()}
+          SOURCE: {sourceLabel}
+          {newsPhotoFile ? `  •  PHOTO: ${sourceLabel}` : ""}
         </div>
       </div>
 
-      {/* Explosive Zoom-In Hook Headline Card (fills right down to Host Commentary Strip) */}
+      {/* Explosive Zoom-In Hook Headline Card (y = 842..1138, height = 296px — leaves y=676..842 clear for captions!) */}
       <div
         style={{
+          marginTop: 166,
           width: "100%",
-          height: 392,
-          padding: "34px 36px",
-          borderRadius: 32,
+          height: 296,
+          padding: "26px 32px",
+          borderRadius: 28,
           background:
-            "linear-gradient(155deg, rgba(30, 41, 59, 0.94) 0%, rgba(15, 23, 42, 0.97) 100%)",
-          border: `3.5px solid ${COLORS.tealBright}`,
-          boxShadow: `0 24px 56px rgba(0, 0, 0, 0.6), 0 0 40px ${COLORS.tealGlow}`,
+            "linear-gradient(155deg, rgba(30, 41, 59, 0.95) 0%, rgba(15, 23, 42, 0.98) 100%)",
+          border: `3px solid ${COLORS.tealBright}`,
+          boxShadow: `0 20px 50px rgba(0, 0, 0, 0.6), 0 0 34px ${COLORS.tealGlow}`,
           position: "relative",
           overflow: "hidden",
           display: "flex",
           alignItems: "center",
           transform: `scale(${headlineScale})`,
           transformOrigin: "center center",
+          flexShrink: 0,
         }}
       >
         <div
@@ -221,7 +230,7 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
             position: "absolute",
             top: 0,
             bottom: 0,
-            width: 170,
+            width: 160,
             left: shimmerX,
             background:
               "linear-gradient(90deg, transparent, rgba(255,255,255,0.16), transparent)",
@@ -229,16 +238,16 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
           }}
         />
 
-        <div style={{ display: "flex", alignItems: "stretch", gap: 24, width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "stretch", gap: 20, width: "100%" }}>
           <div
             style={{
-              width: 12,
+              width: 10,
               borderRadius: 999,
               background: `linear-gradient(180deg, ${COLORS.amberBright}, ${COLORS.tealBright})`,
               flexShrink: 0,
             }}
           />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", flex: 1 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", flex: 1 }}>
             {words.map((word, idx) => {
               const isAccent = idx === 0 || idx === words.length - 1;
               return (
@@ -247,12 +256,12 @@ export const IntroScene: React.FC<IntroSceneProps> = ({
                   style={{
                     fontFamily: FONTS.display,
                     fontWeight: 800,
-                    fontSize: words.length > 6 ? 68 : 78,
+                    fontSize: words.length > 6 ? 56 : 64,
                     lineHeight: 1.08,
                     color: isAccent ? COLORS.amberBright : COLORS.white,
                     textShadow: isAccent
-                      ? `0 0 26px ${COLORS.amberGlow}`
-                      : "0 6px 24px rgba(0,0,0,0.5)",
+                      ? `0 0 24px ${COLORS.amberGlow}`
+                      : "0 6px 20px rgba(0,0,0,0.5)",
                     display: "inline-block",
                   }}
                 >

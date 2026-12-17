@@ -134,3 +134,92 @@ def upload_youtube_short(
         "url": f"https://youtube.com/shorts/{video_id}" if video_id else None,
         "response": response,
     }
+
+
+def upload_youtube_longform(
+    video_path: str,
+    title: str,
+    description: str,
+    thumbnail_path: Optional[str] = None,
+    privacy_status: Optional[str] = None,
+    category_id: str = NEWS_AND_POLITICS_CATEGORY_ID,
+) -> Dict[str, Any]:
+    """
+    Upload a 16:9 widescreen MP4 video to YouTube and optionally attach a custom
+    1280x720 thumbnail via `thumbnails.set`. If custom thumbnails are not enabled
+    on the channel (or scope is restricted), logs a clear warning without failing
+    the overall video upload.
+    """
+    file_path = Path(video_path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Long-form video file not found: {video_path}")
+
+    privacy = _resolve_privacy_status(privacy_status)
+    youtube = _build_youtube_client()
+
+    body = {
+        "snippet": {
+            "title": title[:100],
+            "description": description[:5000],
+            "categoryId": category_id,
+            "defaultLanguage": "en-AU",
+            "defaultAudioLanguage": "en-AU",
+        },
+        "status": {
+            "privacyStatus": privacy,
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+
+    media = MediaFileUpload(
+        str(file_path),
+        mimetype="video/mp4",
+        chunksize=8 * 1024 * 1024,
+        resumable=True,
+    )
+
+    logger.info("Uploading YouTube 16:9 video: '%s' (privacy=%s)...", title[:100], privacy)
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        media_body=media,
+    )
+
+    response = None
+    while response is None:
+        _, response = request.next_chunk()
+
+    video_id = response.get("id")
+    video_url = f"https://www.youtube.com/watch?v={video_id}" if video_id else None
+    logger.info("YouTube 16:9 video uploaded successfully! %s", video_url)
+
+    thumbnail_attached = False
+    thumbnail_warning: Optional[str] = None
+    if video_id and thumbnail_path:
+        thumb_file = Path(thumbnail_path)
+        if thumb_file.is_file():
+            mime = "image/png" if thumb_file.suffix.lower() == ".png" else "image/jpeg"
+            try:
+                youtube.thumbnails().set(
+                    videoId=video_id,
+                    media_body=MediaFileUpload(str(thumb_file), mimetype=mime),
+                ).execute()
+                thumbnail_attached = True
+                logger.info("Custom thumbnail attached cleanly to video %s.", video_id)
+            except Exception as exc:
+                thumbnail_warning = (
+                    f"Custom thumbnail upload skipped (ensure phone-verified channel and "
+                    f"youtube scope are enabled): {type(exc).__name__}"
+                )
+                logger.warning("%s — %s", thumbnail_warning, exc)
+        else:
+            logger.warning("Thumbnail file not found at %s; skipping thumbnails.set.", thumbnail_path)
+
+    return {
+        "platform": "youtube_longform",
+        "video_id": video_id,
+        "url": video_url,
+        "thumbnail_attached": thumbnail_attached,
+        "thumbnail_warning": thumbnail_warning,
+        "response": response,
+    }

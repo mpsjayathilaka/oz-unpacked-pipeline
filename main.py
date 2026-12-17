@@ -219,16 +219,17 @@ def run_pipeline() -> int:
         )
         return 1
 
-    # 6. Persist exact per-platform status so partial failures never drop the failed platform
-    #    and never duplicate uploads on the platform that already succeeded.
+    # 6. Persist exact per-platform status (+ normalized title signature for semantic dedupe)
+    #    so partial failures never drop the failed platform and never duplicate succeeded platforms.
+    article_title = article.get("title", "")
     if fb_done and yt_done:
-        mark_as_posted(article_link, filepath=POSTED_FILE)
+        mark_as_posted(article_link, filepath=POSTED_FILE, title=article_title)
         logger.info("Published successfully to all configured platforms: %s", ", ".join(published_platforms))
         return 0
 
     for plat in ("facebook", "youtube"):
         if platform_results[plat]["status"] == "ok":
-            mark_platform_posted(article_link, plat, filepath=POSTED_FILE)
+            mark_platform_posted(article_link, plat, filepath=POSTED_FILE, title=article_title)
 
     logger.warning(
         "Partial publish occurred — succeeded: %s; failed: %s. "
