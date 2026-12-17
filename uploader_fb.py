@@ -30,6 +30,25 @@ def _resolve_published(published: Optional[bool]) -> bool:
     return raw not in {"0", "false", "no", "off", "draft"}
 
 
+class FacebookPublishingBlockedError(RuntimeError):
+    """
+    Raised when Meta Graph API blocks Page publishing (e.g. OAuthException code 368,
+    subcode 4854002 identity confirmation checkpoint, or sentry_block_data).
+    Callers should abort remaining uploads in the batch instead of retrying.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Optional[int] = None,
+        error_subcode: Optional[int] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.error_subcode = error_subcode
+
+
 def _check_fb_response(
     resp: requests.Response,
     step: str,
@@ -44,6 +63,20 @@ def _check_fb_response(
 
     if not resp.ok or "error" in data:
         err = data.get("error", data)
+        if isinstance(err, dict):
+            code = err.get("code")
+            subcode = err.get("error_subcode")
+            err_data = err.get("error_data") if isinstance(err.get("error_data"), dict) else {}
+            if code == 368 or subcode == 4854002 or "sentry_block_data" in err_data:
+                raise FacebookPublishingBlockedError(
+                    f"{context} {step} blocked by Meta security/identity check "
+                    f"(HTTP {resp.status_code}, code={code}, subcode={subcode}): "
+                    f"{err.get('message', err)} "
+                    "Action required: Open the Facebook app on your phone and complete Page "
+                    "identity confirmation before automated publishing can resume.",
+                    code=code if isinstance(code, int) else None,
+                    error_subcode=subcode if isinstance(subcode, int) else None,
+                )
         raise RuntimeError(f"{context} {step} failed (HTTP {resp.status_code}): {err}")
     return data
 
@@ -283,6 +316,8 @@ def upload_facebook_video(
     try:
         data = _send(include_thumb=use_thumb)
         thumb_attached = use_thumb
+    except FacebookPublishingBlockedError:
+        raise
     except RuntimeError as exc:
         if use_thumb and "thumb" in str(exc).lower():
             logger.warning("Facebook rejected custom thumb parameter (%s); retrying without thumb...", exc)

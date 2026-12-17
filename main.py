@@ -78,6 +78,15 @@ def run_pipeline() -> int:
     dry_run = _is_dry_run()
     logger.info("Starting Oz Unpacked pipeline (DRY_RUN=%s)...", dry_run)
 
+    # Fail fast upfront if DRY_RUN=false and neither platform has credentials,
+    # avoiding wasted Gemini API quota and Remotion render time.
+    if not dry_run and not _has_fb_credentials() and not _has_yt_credentials():
+        logger.error(
+            "DRY_RUN=false but neither Facebook nor YouTube credentials are configured. "
+            "Skipping Gemini generation and Remotion rendering."
+        )
+        return 1
+
     # 1. Fetch latest unposted Australian news article (with image_url + full_text)
     article = fetch_latest_unposted_article_rich(posted_file=POSTED_FILE)
     if not article:

@@ -30,7 +30,7 @@ from news_fetcher import (
     fetch_unposted_articles_rich,
     mark_as_posted,
 )
-from uploader_fb import publish_photo_post
+from uploader_fb import FacebookPublishingBlockedError, publish_photo_post
 
 logging.basicConfig(
     level=logging.INFO,
@@ -972,6 +972,15 @@ def run_post_pipeline(
                 len(articles),
                 fb_res.get("post_id"),
             )
+        except FacebookPublishingBlockedError as exc:
+            logger.error(
+                "Facebook publishing is blocked by Meta (%s). Aborting remaining %d article(s) in this run "
+                "to avoid wasting Gemini quota or worsening the block.",
+                exc,
+                len(articles) - idx,
+            )
+            errors.append(f"{article.get('title', 'article')}: {exc}")
+            break
         except Exception as exc:
             logger.exception("Failed processing article '%s': %s", article.get("title", ""), exc)
             errors.append(f"{article.get('title', 'article')}: {exc}")
