@@ -1,0 +1,839 @@
+"""
+post_maker.py
+Automated Facebook Editorial News Photo Post pipeline for "Oz Unpacked".
+Fetches the latest unposted Australian news article (sharing posted_news.txt with
+main.py), generates structured editorial copy + full-story Facebook caption via
+Gemini (Interactions API), renders a 1080x1350 (4:5 portrait) magazine-style
+editorial card with Pillow, and publishes via Meta Graph API (unless DRY_RUN=true).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+from google import genai
+from google.genai import types
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from pydantic import BaseModel, Field
+
+from news_fetcher import (
+    BROWSER_HEADERS,
+    fetch_latest_unposted_article_rich,
+    mark_as_posted,
+)
+from uploader_fb import publish_photo_post
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("oz_unpacked_post")
+
+BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
+POSTED_FILE = str(BASE_DIR / "posted_news.txt")
+POST_OUTPUT_FILE = str(BASE_DIR / "post_output.png")
+POST_METADATA_FILE = str(BASE_DIR / "post_metadata.json")
+
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+# 1080x1350 (4:5 portrait) Facebook Feed optimal dimensions
+CARD_WIDTH = 1080
+CARD_HEIGHT = 1350
+PHOTO_HEIGHT = 780  # Top ~58% photo zone
+MARGIN_X = 56
+CONTENT_WIDTH = CARD_WIDTH - (MARGIN_X * 2)
+
+# Oz Unpacked Editorial Brand Palette
+BG_NAVY = (15, 23, 42)          # #0F172A
+BG_TOP_ALT = (23, 37, 66)       # #172542
+SURFACE_SLATE = (30, 41, 59)    # #1E293B
+DIVIDER_SLATE = (51, 65, 85)    # #334155
+ACCENT_TEAL = (20, 184, 166)    # #14B8A6
+ACCENT_AMBER = (245, 158, 11)   # #F59E0B
+BREAKING_RED = (220, 38, 38)    # #DC2626
+TEXT_WHITE = (248, 250, 252)    # #F8FAFC
+TEXT_DECK = (203, 213, 225)     # #CBD5E1
+TEXT_MUTED = (148, 163, 184)    # #94A3B8
+
+FONT_BOLD_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+
+FONT_REGULAR_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+]
+
+
+class EditorialPostPayload(BaseModel):
+    category_tag: str = Field(
+        description=(
+            "Short uppercase category pill label (e.g. 'BREAKING NEWS', "
+            "'COST OF LIVING', 'AUS POLITICS', 'WEATHER', 'SPORT', 'AUS NEWS')."
+        )
+    )
+    headline: str = Field(
+        description="Punchy, high-impact editorial card headline (strictly max 14 words)."
+    )
+    highlight_phrase: str = Field(
+        description=(
+            "2 to 4 EXACT consecutive words that appear verbatim inside `headline` "
+            "to highlight in amber (#F59E0B) for visual punch."
+        )
+    )
+    deck: str = Field(
+        description="Crisp 1 to 2 line summary subtitle for the card (strictly max 22 words)."
+    )
+    fb_post_caption: str = Field(
+        description=(
+            "Complete, original, engaging Facebook post containing: "
+            "(1) strong opening headline line, "
+            "(2) full story details rewritten accurately from full_text in 3-5 short scannable "
+            "paragraphs plus 2-4 bullet key facts (dates, locations, figures, official responses—no invented details), "
+            "(3) a brief discussion question to invite comments, and "
+            "(4) relevant Australian hashtags + explicit Source credit and article URL."
+        )
+    )
+
+
+def _load_local_env(env_path: Path | str = ENV_FILE) -> None:
+    """Load key=value pairs from a local .env file without overriding existing env vars."""
+    path = Path(env_path)
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _is_dry_run() -> bool:
+    return os.getenv("DRY_RUN", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Locate an installed sans-serif TrueType font across Linux/macOS/Windows."""
+    candidates = FONT_BOLD_CANDIDATES if bold else FONT_REGULAR_CANDIDATES
+    for path in candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size=size)
+    logger.warning("No TrueType sans-serif font found; falling back to Pillow default font.")
+    return ImageFont.load_default()
+
+
+def _clamp_words(text: str, max_words: int) -> str:
+    words = str(text or "").strip().split()
+    if len(words) <= max_words:
+        return " ".join(words)
+    return " ".join(words[:max_words]).rstrip(",;:-")
+
+
+def _clean_token(word: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", word.lower())
+
+
+def _find_highlight_span(headline_words: List[str], highlight_phrase: str) -> Tuple[int, int]:
+    """
+    Locate the [start, end) word index span of highlight_phrase inside headline_words
+    using case-insensitive normalized word matching. Returns (-1, -1) if not found.
+    """
+    phrase_words = [w for w in str(highlight_phrase or "").strip().split() if w]
+    if not phrase_words or not headline_words:
+        return -1, -1
+
+    h_clean = [_clean_token(w) for w in headline_words]
+    p_clean = [_clean_token(w) for w in phrase_words]
+    n = len(p_clean)
+    if n == 0 or n > len(h_clean):
+        return -1, -1
+
+    for i in range(len(h_clean) - n + 1):
+        if h_clean[i : i + n] == p_clean:
+            return i, i + n
+
+    return -1, -1
+
+
+def _normalize_post_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Dict[str, Any]:
+    """Enforce editorial constraints, valid highlight phrase, and source attribution."""
+    tag = re.sub(r"\s+", " ", str(data.get("category_tag") or "AUS NEWS").strip()).upper()
+    if len(tag) > 22:
+        tag = " ".join(tag.split()[:3])[:22].strip()
+    data["category_tag"] = tag or "AUS NEWS"
+
+    headline = _clamp_words(data.get("headline") or article.get("title", ""), 14)
+    data["headline"] = headline
+
+    # Verify highlight_phrase appears verbatim in headline (case-insensitive); fallback cleanly
+    h_words = headline.split()
+    highlight = str(data.get("highlight_phrase") or "").strip()
+    span = _find_highlight_span(h_words, highlight)
+    if span == (-1, -1) and len(h_words) >= 3:
+        # Pick a strong 2-3 word consecutive slice from the middle/end of the headline
+        start = min(max(1, len(h_words) // 2 - 1), len(h_words) - 2)
+        end = min(start + 3, len(h_words))
+        highlight = " ".join(h_words[start:end])
+    data["highlight_phrase"] = highlight
+
+    data["deck"] = _clamp_words(data.get("deck") or article.get("summary", ""), 22)
+
+    source_name = str(article.get("source_name") or article.get("source") or "Australian News")
+    article_url = str(article.get("link") or "").strip()
+    caption = str(data.get("fb_post_caption") or "").strip()
+
+    if source_name.lower() not in caption.lower():
+        caption = f"{caption}\n\nSource: {source_name}"
+    if article_url and article_url not in caption:
+        caption = f"{caption}\n{article_url}"
+    data["fb_post_caption"] = caption.strip()
+
+    return data
+
+
+def generate_editorial_post_content(article: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Generate structured editorial photo card text and full-story Facebook caption
+    via Gemini (Interactions API, gemini-4-hydrogen with gemini-3.5-flash-lite fallback).
+    """
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY environment variable is not set.")
+
+    primary_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    candidate_models = [primary_model]
+    if FALLBACK_GEMINI_MODEL not in candidate_models:
+        candidate_models.append(FALLBACK_GEMINI_MODEL)
+
+    source_name = article.get("source_name") or article.get("source") or "Australian News"
+    date_str = article.get("date_str") or ""
+    full_text = article.get("full_text") or article.get("summary") or ""
+
+    prompt = f"""
+You are the senior news editor and social producer for "Oz Unpacked", a sharp,
+trustworthy, modern Australian news brand on Facebook.
+
+Write a high-impact 4:5 editorial news graphic card and a complete, original,
+deeply informative Facebook post caption based strictly on the article below.
+
+PUBLISHER: {source_name}
+DATE: {date_str}
+HEADLINE: {article.get("title", "")}
+URL: {article.get("link", "")}
+FULL ARTICLE TEXT:
+{full_text}
+
+STRICT GUIDELINES:
+1. Factual accuracy ONLY: Use strictly the facts, figures, dates, locations, quotes,
+   and official responses present in the article text above. NEVER invent details.
+2. `category_tag`: Short uppercase pill label (1–3 words, e.g. "BREAKING NEWS",
+   "COST OF LIVING", "AUS POLITICS", "WEATHER", "SPORT", "AUS NEWS"). Use "BREAKING NEWS"
+   only for genuinely urgent/breaking incidents.
+3. `headline`: Punchy, newspaper-front-page style card headline (strictly max 14 words).
+4. `highlight_phrase`: Pick 2 to 4 EXACT consecutive words from `headline` that carry
+   the biggest impact—they will be accented in amber (#F59E0B). Must match verbatim!
+5. `deck`: Crisp 1 to 2 line explanatory subtitle for the graphic card (strictly max 22 words).
+6. `fb_post_caption`: Write a complete, original, well-structured Facebook post:
+   - Start with a strong opening headline line (plain text, punchy, no markdown `#` or `**`).
+   - Follow with the FULL story details rewritten originally in 3 to 5 short, scannable
+     paragraphs so Facebook readers get the complete story without leaving the feed.
+   - Include a "Key Facts:" section with 2 to 4 concise bullet points (`• ...`) highlighting
+     real dates, locations, figures, or official statements from the article.
+   - Add a brief, engaging discussion question inviting Aussie readers to comment.
+   - End with 4–6 relevant hashtags (#OzUnpacked #AustraliaNews etc.) and explicit attribution:
+     `Source: {source_name}` followed by `{article.get("link", "")}`.
+   - Use clean plain text with line breaks (no Markdown asterisks `**` or `##` since Facebook
+     renders them literally).
+""".strip()
+
+    interaction = None
+    last_exc: Optional[Exception] = None
+
+    for idx, model_name in enumerate(candidate_models):
+        is_primary = idx == 0 and len(candidate_models) > 1
+        max_tries = 2 if is_primary else 3
+        timeout_ms = 25_000 if is_primary else 35_000
+        timeout_sec = timeout_ms / 1000.0
+
+        # Disable SDK-internal retries (attempts=1) so server Retry-After headers
+        # never stall the process for minutes; control short capped retries below.
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
+
+        for attempt in range(1, max_tries + 1):
+            logger.info(
+                "Generating editorial photo post copy with '%s' (attempt %d/%d, %.0fs timeout)...",
+                model_name,
+                attempt,
+                max_tries,
+                timeout_sec,
+            )
+            try:
+                interaction = client.interactions.create(
+                    model=model_name,
+                    input=prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": EditorialPostPayload.model_json_schema(),
+                    },
+                    generation_config={
+                        "thinking_level": "low",
+                    },
+                    timeout=timeout_sec,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc)
+                is_rate_limited = "429" in err_str or "too many requests" in err_str.lower() or "resource_exhausted" in err_str.lower()
+                if is_primary and is_rate_limited:
+                    logger.warning(
+                        "Primary model '%s' returned 429 rate-limit; failing over immediately.",
+                        model_name,
+                    )
+                    break
+                if attempt < max_tries:
+                    wait_sec = 2.0 * attempt
+                    logger.warning(
+                        "Gemini '%s' attempt %d failed (%s). Retrying in %.1fs...",
+                        model_name,
+                        attempt,
+                        exc,
+                        wait_sec,
+                    )
+                    time.sleep(wait_sec)
+                else:
+                    logger.warning(
+                        "Gemini '%s' exhausted %d attempts (%s). Failing over if fallback is available...",
+                        model_name,
+                        max_tries,
+                        exc,
+                    )
+        if interaction is not None:
+            break
+
+    if interaction is None:
+        raise RuntimeError(f"All Gemini models failed: {last_exc}") from last_exc
+    if not interaction.output_text:
+        raise RuntimeError("Gemini API returned an empty response.")
+
+    parsed = EditorialPostPayload.model_validate_json(interaction.output_text)
+    payload = _normalize_post_payload(parsed.model_dump(), article)
+
+    logger.info(
+        "Generated editorial copy: tag='%s', headline='%s', highlight='%s', caption_chars=%d",
+        payload["category_tag"],
+        payload["headline"],
+        payload["highlight_phrase"],
+        len(payload["fb_post_caption"]),
+    )
+    return payload
+
+
+def _download_article_photo(image_url: str, timeout: int = 10) -> Optional[Image.Image]:
+    """Download an editorial photo into memory and validate it is usable."""
+    if not image_url:
+        return None
+    try:
+        logger.info("Downloading article photo: %s", image_url)
+        resp = requests.get(image_url, headers=BROWSER_HEADERS, timeout=timeout)
+        resp.raise_for_status()
+        img = Image.open(io.BytesIO(resp.content))
+        img.load()
+        w, h = img.size
+        if w < 300 or h < 200:
+            logger.warning("Skipping low-resolution image (%dx%d): %s", w, h, image_url)
+            return None
+        return img.convert("RGB")
+    except Exception as exc:
+        logger.warning("Failed to download or decode photo (%s): %s", image_url, exc)
+        return None
+
+
+def _create_fallback_top_banner(width: int, height: int) -> Image.Image:
+    """
+    Create a branded dark navy gradient with soft teal & amber ambient glows
+    plus a subtle geometric grid when no article photo is available.
+    """
+    canvas = Image.new("RGBA", (width, height), BG_NAVY + (255,))
+
+    # Subtle vertical navy gradient
+    grad = Image.new("RGBA", (1, height))
+    g_px = grad.load()
+    for y in range(height):
+        t = y / max(1, height - 1)
+        r = int(BG_TOP_ALT[0] * (1 - t) + BG_NAVY[0] * t)
+        g = int(BG_TOP_ALT[1] * (1 - t) + BG_NAVY[1] * t)
+        b = int(BG_TOP_ALT[2] * (1 - t) + BG_NAVY[2] * t)
+        g_px[0, y] = (r, g, b, 255)
+    canvas.paste(grad.resize((width, height)), (0, 0))
+
+    # Ambient teal & amber radial glows
+    glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(glow_layer)
+    gdraw.ellipse([(-140, -120), (540, 520)], fill=ACCENT_TEAL + (68,))
+    gdraw.ellipse([(560, 120), (1220, 740)], fill=ACCENT_AMBER + (54,))
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=110))
+    canvas = Image.alpha_composite(canvas, glow_layer)
+
+    # Faint geometric editorial grid
+    grid_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(grid_layer)
+    step = 72
+    for x in range(0, width, step):
+        draw.line([(x, 0), (x, height)], fill=(148, 163, 184, 24), width=1)
+    for y in range(0, height, step):
+        draw.line([(0, y), (width, y)], fill=(148, 163, 184, 24), width=1)
+    for x in range(0, width, step):
+        for y in range(0, height, step):
+            draw.ellipse([(x - 2, y - 2), (x + 2, y + 2)], fill=(20, 184, 166, 55))
+    canvas = Image.alpha_composite(canvas, grid_layer)
+
+    return canvas
+
+
+def _apply_photo_scrims(photo_rgb: Image.Image) -> Image.Image:
+    """
+    Smart-crop photo to 1080x780 (face-safe centering=(0.5, 0.25)), lightly boost
+    contrast (~1.08), add subtle top scrim for badge readability, and apply a
+    smooth multi-stop alpha gradient blending into #0F172A at the bottom.
+    """
+    fitted = ImageOps.fit(
+        photo_rgb,
+        (CARD_WIDTH, PHOTO_HEIGHT),
+        method=Image.Resampling.LANCZOS,
+        centering=(0.5, 0.25),
+    )
+    fitted = ImageEnhance.Contrast(fitted).enhance(1.08)
+    fitted = ImageEnhance.Color(fitted).enhance(1.04)
+
+    base = fitted.convert("RGBA")
+
+    # Build 1px-wide vertical RGBA overlay for both top scrim and bottom multi-stop fade
+    overlay_col = Image.new("RGBA", (1, PHOTO_HEIGHT), (0, 0, 0, 0))
+    px = overlay_col.load()
+
+    top_scrim_h = 195
+    fade_start = 350
+    fade_span = PHOTO_HEIGHT - fade_start
+
+    # Multi-stop alpha curve (normalized position -> alpha 0..1)
+    stops = [
+        (0.00, 0.00),
+        (0.25, 0.12),
+        (0.50, 0.42),
+        (0.75, 0.80),
+        (0.92, 0.96),
+        (1.00, 1.00),
+    ]
+
+    def _interp_stops(u: float) -> float:
+        for i in range(len(stops) - 1):
+            x0, y0 = stops[i]
+            x1, y1 = stops[i + 1]
+            if x0 <= u <= x1:
+                local = (u - x0) / max(1e-6, (x1 - x0))
+                # Smoothstep easing between stops
+                smooth = local * local * (3.0 - 2.0 * local)
+                return y0 + (y1 - y0) * smooth
+        return 1.0
+
+    for y in range(PHOTO_HEIGHT):
+        alpha_norm = 0.0
+        if y < top_scrim_h:
+            u_top = 1.0 - (y / top_scrim_h)
+            alpha_norm = max(alpha_norm, 0.62 * (u_top ** 1.6))
+        if y >= fade_start:
+            u_bot = (y - fade_start) / max(1, fade_span - 1)
+            alpha_norm = max(alpha_norm, _interp_stops(u_bot))
+        px[0, y] = (BG_NAVY[0], BG_NAVY[1], BG_NAVY[2], int(round(alpha_norm * 255)))
+
+    scrim = overlay_col.resize((CARD_WIDTH, PHOTO_HEIGHT), resample=Image.Resampling.NEAREST)
+    return Image.alpha_composite(base, scrim)
+
+
+def _wrap_words_indexed(
+    draw: ImageDraw.ImageDraw,
+    words: List[str],
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> List[List[Tuple[int, str]]]:
+    """Wrap words into lines while preserving each word's original index."""
+    if not words:
+        return []
+    lines: List[List[Tuple[int, str]]] = []
+    current_line: List[Tuple[int, str]] = [(0, words[0])]
+    current_text = words[0]
+
+    for idx in range(1, len(words)):
+        candidate = f"{current_text} {words[idx]}"
+        bbox = draw.textbbox((0, 0), candidate, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            current_line.append((idx, words[idx]))
+            current_text = candidate
+        else:
+            lines.append(current_line)
+            current_line = [(idx, words[idx])]
+            current_text = words[idx]
+    lines.append(current_line)
+    return lines
+
+
+def _wrap_plain_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> List[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines: List[str] = []
+    cur = words[0]
+    for w in words[1:]:
+        cand = f"{cur} {w}"
+        bbox = draw.textbbox((0, 0), cand, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = w
+    lines.append(cur)
+    return lines
+
+
+def _fit_editorial_typography(
+    draw: ImageDraw.ImageDraw,
+    headline_words: List[str],
+    deck_text: str,
+    max_width: int,
+    max_total_height: int,
+) -> Tuple[
+    ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    List[List[Tuple[int, str]]],
+    int,
+    ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    List[str],
+    int,
+]:
+    """
+    Auto-fit headline (2-4 lines) and deck (1-3 lines) so both fit comfortably
+    in the bottom editorial zone with crisp hierarchy and zero clipping.
+    """
+    accent_plus_gaps = 8 + 24 + 22  # teal bar + bar-to-headline + headline-to-deck
+
+    for h_size in range(66, 40, -2):
+        h_font = _load_font(h_size, bold=True)
+        h_lines = _wrap_words_indexed(draw, headline_words, h_font, max_width)
+        if len(h_lines) > 4:
+            continue
+        h_lh = int(h_size * 1.15)
+        h_block = len(h_lines) * h_lh
+
+        for d_size in (32, 30, 28, 26, 24):
+            d_font = _load_font(d_size, bold=False)
+            d_lines = _wrap_plain_lines(draw, deck_text, d_font, max_width)
+            if len(d_lines) > 3:
+                continue
+            d_lh = int(d_size * 1.32)
+            d_block = len(d_lines) * d_lh
+            if accent_plus_gaps + h_block + d_block <= max_total_height:
+                return h_font, h_lines, h_lh, d_font, d_lines, d_lh
+
+    # Guaranteed safe fallback
+    h_font = _load_font(42, bold=True)
+    h_lines = _wrap_words_indexed(draw, headline_words, h_font, max_width)[:4]
+    h_lh = int(42 * 1.15)
+    d_font = _load_font(24, bold=False)
+    d_lines = _wrap_plain_lines(draw, deck_text, d_font, max_width)[:3]
+    d_lh = int(24 * 1.32)
+    return h_font, h_lines, h_lh, d_font, d_lines, d_lh
+
+
+def render_editorial_card(
+    payload: Dict[str, Any],
+    article: Dict[str, Any],
+    output_path: str = POST_OUTPUT_FILE,
+) -> Tuple[Path, bool]:
+    """
+    Render the 1080x1350 (4:5 portrait) Oz Unpacked editorial news photo card
+    to output_path. Returns (Path, photo_used).
+    """
+    canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_NAVY + (255,))
+
+    image_url = str(article.get("image_url") or "").strip()
+    photo_img = _download_article_photo(image_url) if image_url else None
+    photo_used = photo_img is not None
+
+    if photo_img is not None:
+        top_zone = _apply_photo_scrims(photo_img)
+    else:
+        top_zone = _create_fallback_top_banner(CARD_WIDTH, PHOTO_HEIGHT)
+
+    canvas.paste(top_zone, (0, 0), top_zone)
+    draw = ImageDraw.Draw(canvas)
+
+    # --- TOP BAR (padding 56px, y = 46px) ---
+    top_y = 46
+    pill_h = 58
+
+    # Left: Dark frosted "OZ UNPACKED" brand pill with teal dot
+    brand_font = _load_font(25, bold=True)
+    brand_label = "OZ UNPACKED"
+    b_bbox = draw.textbbox((0, 0), brand_label, font=brand_font)
+    b_text_w = b_bbox[2] - b_bbox[0]
+    b_text_h = b_bbox[3] - b_bbox[1]
+    brand_w = 26 + 16 + 14 + b_text_w + 26
+
+    draw.rounded_rectangle(
+        [(MARGIN_X, top_y), (MARGIN_X + brand_w, top_y + pill_h)],
+        radius=pill_h // 2,
+        fill=(15, 23, 42, 224),
+        outline=(20, 184, 166, 215),
+        width=2,
+    )
+    dot_r = 7
+    dot_cx = MARGIN_X + 26 + dot_r
+    dot_cy = top_y + pill_h // 2
+    draw.ellipse(
+        [(dot_cx - dot_r, dot_cy - dot_r), (dot_cx + dot_r, dot_cy + dot_r)],
+        fill=ACCENT_TEAL + (255,),
+    )
+    draw.text(
+        (dot_cx + dot_r + 14, top_y + (pill_h - b_text_h) // 2 - b_bbox[1]),
+        brand_label,
+        font=brand_font,
+        fill=TEXT_WHITE + (255,),
+    )
+
+    # Right: Category tag pill (red/crimson for breaking news, amber otherwise)
+    cat_label = str(payload.get("category_tag") or "AUS NEWS").upper()
+    is_breaking = any(kw in cat_label for kw in ("BREAKING", "URGENT", "ALERT", "EMERGENCY"))
+    cat_bg = BREAKING_RED + (245,) if is_breaking else ACCENT_AMBER + (248,)
+    cat_fg = TEXT_WHITE + (255,) if is_breaking else BG_NAVY + (255,)
+
+    cat_font = _load_font(24, bold=True)
+    c_bbox = draw.textbbox((0, 0), cat_label, font=cat_font)
+    c_text_w = c_bbox[2] - c_bbox[0]
+    c_text_h = c_bbox[3] - c_bbox[1]
+    cat_w = c_text_w + 48
+    cat_x0 = CARD_WIDTH - MARGIN_X - cat_w
+
+    draw.rounded_rectangle(
+        [(cat_x0, top_y), (CARD_WIDTH - MARGIN_X, top_y + pill_h)],
+        radius=pill_h // 2,
+        fill=cat_bg,
+    )
+    draw.text(
+        (cat_x0 + 24, top_y + (pill_h - c_text_h) // 2 - c_bbox[1]),
+        cat_label,
+        font=cat_font,
+        fill=cat_fg,
+    )
+
+    # --- BOTTOM EDITORIAL ZONE (y = 708 .. 1218) ---
+    zone_top = 708
+    divider_y = 1226
+    zone_avail_h = (divider_y - 24) - zone_top
+
+    headline = str(payload.get("headline") or "").strip()
+    highlight_phrase = str(payload.get("highlight_phrase") or "").strip()
+    deck = str(payload.get("deck") or "").strip()
+
+    headline_words = headline.split()
+    hl_start, hl_end = _find_highlight_span(headline_words, highlight_phrase)
+
+    h_font, h_lines, h_lh, d_font, d_lines, d_lh = _fit_editorial_typography(
+        draw=draw,
+        headline_words=headline_words,
+        deck_text=deck,
+        max_width=CONTENT_WIDTH,
+        max_total_height=zone_avail_h,
+    )
+
+    total_block_h = 8 + 24 + (len(h_lines) * h_lh) + 22 + (len(d_lines) * d_lh)
+    # Anchor smoothly in the lower editorial zone with slight downward magazine weight
+    y_cursor = zone_top + max(0, int((zone_avail_h - total_block_h) * 0.55))
+
+    # Horizontal teal accent bar
+    draw.rounded_rectangle(
+        [(MARGIN_X, y_cursor), (MARGIN_X + 98, y_cursor + 8)],
+        radius=4,
+        fill=ACCENT_TEAL + (255,),
+    )
+    y_cursor += 8 + 24
+
+    # Render headline word-by-word with amber highlight_phrase
+    space_w = draw.textlength(" ", font=h_font)
+    for line in h_lines:
+        x_cursor = float(MARGIN_X)
+        for pos, (word_idx, word_str) in enumerate(line):
+            is_highlighted = hl_start <= word_idx < hl_end
+            fill_color = ACCENT_AMBER + (255,) if is_highlighted else TEXT_WHITE + (255,)
+            draw.text((x_cursor, y_cursor), word_str, font=h_font, fill=fill_color)
+            x_cursor += draw.textlength(word_str, font=h_font)
+            if pos < len(line) - 1:
+                x_cursor += space_w
+        y_cursor += h_lh
+
+    y_cursor += 22
+
+    # Render slate-gray deck subtitle
+    for line in d_lines:
+        draw.text((MARGIN_X, y_cursor), line, font=d_font, fill=TEXT_DECK + (255,))
+        y_cursor += d_lh
+
+    # --- FOOTER RULE & ATTRIBUTION ROW ---
+    draw.rectangle(
+        [(MARGIN_X, divider_y), (CARD_WIDTH - MARGIN_X, divider_y + 2)],
+        fill=DIVIDER_SLATE + (255,),
+    )
+
+    source_name = str(article.get("source_name") or article.get("source") or "Australian News")
+    date_str = str(article.get("date_str") or "")
+
+    cta_font = _load_font(25, bold=True)
+    meta_font = _load_font(23, bold=True)
+    credit_font = _load_font(19, bold=False)
+
+    cta_text = "Full details in caption ↓"
+    draw.text((MARGIN_X, divider_y + 26), cta_text, font=cta_font, fill=ACCENT_TEAL + (255,))
+
+    right_primary = f"{source_name}  •  {date_str}" if date_str else source_name
+    rp_bbox = draw.textbbox((0, 0), right_primary, font=meta_font)
+    rp_w = rp_bbox[2] - rp_bbox[0]
+    draw.text(
+        (CARD_WIDTH - MARGIN_X - rp_w, divider_y + 22),
+        right_primary,
+        font=meta_font,
+        fill=TEXT_MUTED + (255,),
+    )
+
+    if photo_used:
+        credit_text = f"Photo: {source_name}"
+        cr_bbox = draw.textbbox((0, 0), credit_text, font=credit_font)
+        cr_w = cr_bbox[2] - cr_bbox[0]
+        draw.text(
+            (CARD_WIDTH - MARGIN_X - cr_w, divider_y + 56),
+            credit_text,
+            font=credit_font,
+            fill=(100, 116, 139, 255),
+        )
+
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(out_file, format="PNG", optimize=True)
+    logger.info(
+        "Rendered editorial photo card to %s (%d KB, photo_used=%s).",
+        out_file,
+        out_file.stat().st_size // 1024,
+        photo_used,
+    )
+    return out_file, photo_used
+
+
+def run_post_pipeline() -> int:
+    _load_local_env()
+    dry_run = _is_dry_run()
+    logger.info("Starting Oz Unpacked Editorial Photo Post pipeline (DRY_RUN=%s)...", dry_run)
+
+    # 1. Fetch latest unposted Australian news article with image + full text
+    article = fetch_latest_unposted_article_rich(posted_file=POSTED_FILE)
+    if not article:
+        logger.info("No new unposted articles found. Exiting cleanly.")
+        return 0
+
+    # 2. Generate editorial headline, amber highlight, deck, and full-story Facebook caption
+    payload = generate_editorial_post_content(article)
+
+    # 3. Render 1080x1350 editorial card PNG
+    out_path, photo_used = render_editorial_card(
+        payload=payload,
+        article=article,
+        output_path=POST_OUTPUT_FILE,
+    )
+
+    # 4. Save complete post metadata for inspection/artifacts
+    metadata_dump = {
+        "article": {
+            "title": article.get("title", ""),
+            "summary": article.get("summary", ""),
+            "link": article.get("link", ""),
+            "published": article.get("published", ""),
+            "source_name": article.get("source_name", article.get("source", "")),
+            "date_str": article.get("date_str", ""),
+            "image_url": article.get("image_url", ""),
+            "full_text_chars": len(article.get("full_text", "")),
+        },
+        "photo_used": photo_used,
+        "output_image": str(out_path),
+        "generated": payload,
+        "dry_run": dry_run,
+    }
+    Path(POST_METADATA_FILE).write_text(
+        json.dumps(metadata_dump, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    logger.info("Saved editorial post metadata to %s.", POST_METADATA_FILE)
+
+    # 5. Dry-run short-circuit (keeps posted_news.txt untouched)
+    if dry_run:
+        logger.info(
+            "DRY_RUN=true: Skipping Facebook photo post upload. "
+            "Inspect '%s' and '%s' to preview the output.",
+            POST_OUTPUT_FILE,
+            POST_METADATA_FILE,
+        )
+        return 0
+
+    # 6. Publish photo post to Facebook Page and record posted URL only on success
+    fb_res = publish_photo_post(
+        image_path=str(out_path),
+        caption=payload["fb_post_caption"],
+    )
+    mark_as_posted(article["link"], filepath=POSTED_FILE)
+    logger.info(
+        "Published Facebook Editorial Photo Post successfully (post_id=%s).",
+        fb_res.get("post_id"),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_post_pipeline())

@@ -1,0 +1,537 @@
+"""
+video_maker.py
+Generates an Australian English voiceover + word-level timestamps with edge-tts,
+synthesizes subtle broadcast whoosh/pop sound effects, and renders a 1080x1920
+(9:16 vertical, 30fps) motion-graphics infographic video using Remotion.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import edge_tts
+import requests
+from PIL import Image
+
+from news_fetcher import BROWSER_HEADERS
+
+logger = logging.getLogger(__name__)
+
+BASE_DIR = Path(__file__).resolve().parent
+REMOTION_DIR = BASE_DIR / "remotion_studio"
+
+DEFAULT_TTS_VOICE = "en-AU-WilliamNeural"
+FALLBACK_TTS_VOICE = "en-AU-NatashaNeural"
+
+
+def _find_binary(name: str) -> str:
+    """Locate a CLI binary on PATH, with Windows fallbacks for WinGet / Node."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":
+        local_app_data = os.getenv("LOCALAPPDATA")
+        if local_app_data:
+            if name in {"ffmpeg", "ffprobe"}:
+                winget_links = (
+                    Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / f"{name}.exe"
+                )
+                if winget_links.is_file():
+                    return str(winget_links)
+                packages_dir = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+                if packages_dir.is_dir():
+                    for candidate in packages_dir.glob(f"Gyan.FFmpeg*/**/bin/{name}.exe"):
+                        if candidate.is_file():
+                            return str(candidate)
+            if name in {"node", "npm", "npx"}:
+                ext = ".exe" if name == "node" else ".cmd"
+                for base in (
+                    Path(local_app_data) / "nodejs",
+                    Path(r"C:\Program Files\nodejs"),
+                ):
+                    cand = base / f"{name}{ext}"
+                    if cand.is_file():
+                        return str(cand)
+    return name
+
+
+def _build_subprocess_env() -> Dict[str, str]:
+    """Ensure Node.js and FFmpeg bin directories are present on PATH for Remotion."""
+    env = os.environ.copy()
+    extra_dirs: List[str] = []
+    for tool in ("node", "ffmpeg"):
+        resolved = _find_binary(tool)
+        if os.path.isabs(resolved):
+            parent = str(Path(resolved).parent)
+            if parent not in extra_dirs:
+                extra_dirs.append(parent)
+    if extra_dirs:
+        env["PATH"] = os.pathsep.join(extra_dirs + [env.get("PATH", "")])
+    return env
+
+
+async def _synthesize_edge_tts_with_timings(
+    text: str,
+    voice: str,
+    output_mp3: Path,
+) -> List[Dict[str, Any]]:
+    """Stream edge-tts audio to MP3 while capturing exact word-level timestamps."""
+    communicate = edge_tts.Communicate(
+        text=text,
+        voice=voice,
+        rate="+4%",
+        boundary="WordBoundary",
+    )
+    word_timings: List[Dict[str, Any]] = []
+
+    with output_mp3.open("wb") as audio_fh:
+        async for chunk in communicate.stream():
+            chunk_type = chunk.get("type")
+            if chunk_type == "audio":
+                audio_fh.write(chunk["data"])
+            elif chunk_type == "WordBoundary":
+                word_text = str(chunk.get("text", "")).strip()
+                if not word_text:
+                    continue
+                offset_sec = float(chunk.get("offset", 0)) / 10_000_000.0
+                dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
+                word_timings.append(
+                    {
+                        "text": word_text,
+                        "start": round(offset_sec, 3),
+                        "end": round(offset_sec + max(dur_sec, 0.08), 3),
+                    }
+                )
+
+    return word_timings
+
+
+def generate_voiceover(
+    script_text: str,
+    output_mp3: str = "voiceover.mp3",
+    voice: Optional[str] = None,
+    word_timings_path: Optional[str] = "word_timings.json",
+) -> Tuple[Path, float, List[Dict[str, Any]]]:
+    """
+    Generate Australian English voiceover.mp3 and word timings using edge-tts,
+    saving exact WordBoundary timestamps to word_timings.json.
+    Falls back to en-AU-NatashaNeural if the primary voice fails.
+    """
+    chosen_voice = (
+        voice or os.getenv("TTS_VOICE", DEFAULT_TTS_VOICE).strip() or DEFAULT_TTS_VOICE
+    )
+    out_path = Path(output_mp3)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        logger.info("Generating voiceover with edge-tts voice '%s'...", chosen_voice)
+        word_timings = asyncio.run(
+            _synthesize_edge_tts_with_timings(script_text, chosen_voice, out_path)
+        )
+    except Exception as exc:
+        if chosen_voice == FALLBACK_TTS_VOICE:
+            raise
+        logger.warning(
+            "Primary voice '%s' failed (%s). Retrying with '%s'...",
+            chosen_voice,
+            exc,
+            FALLBACK_TTS_VOICE,
+        )
+        word_timings = asyncio.run(
+            _synthesize_edge_tts_with_timings(script_text, FALLBACK_TTS_VOICE, out_path)
+        )
+
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(f"edge-tts failed to create a valid audio file at {out_path}")
+
+    duration = get_audio_duration(out_path)
+
+    if word_timings_path:
+        wt_path = Path(word_timings_path)
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
+        wt_path.write_text(
+            json.dumps(
+                {
+                    "voice": chosen_voice,
+                    "audio_duration": round(duration, 3),
+                    "words": word_timings,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        logger.info("Saved %d word timings to %s.", len(word_timings), wt_path)
+
+    logger.info(
+        "Voiceover saved to %s (%d bytes, %.2fs, %d word timings).",
+        out_path,
+        out_path.stat().st_size,
+        duration,
+        len(word_timings),
+    )
+    return out_path, duration, word_timings
+
+
+def get_audio_duration(audio_path: Path) -> float:
+    """Probe the exact duration of an audio file in seconds using ffprobe."""
+    cmd = [
+        _find_binary("ffprobe"),
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(audio_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return float(result.stdout.strip())
+
+
+def _write_mono_wav(path: Path, samples: List[float], sample_rate: int = 44100) -> None:
+    """Write normalized [-1, 1] float samples to a 16-bit PCM WAV file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clamped = [max(-1.0, min(1.0, s)) for s in samples]
+    pcm = struct.pack(f"<{len(clamped)}h", *(int(s * 32767) for s in clamped))
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+
+
+def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
+    """
+    Synthesize subtle, clean royalty-free broadcast transition whoosh & UI pop WAVs
+    using pure Python math (deterministic, tiny, works identically on Windows & Linux).
+    """
+    sample_rate = 44100
+    whoosh_path = sfx_dir / "whoosh.wav"
+    pop_path = sfx_dir / "pop.wav"
+
+    if not whoosh_path.exists():
+        dur = 0.42
+        n_samples = int(sample_rate * dur)
+        rng = random.Random(42)
+        samples: List[float] = []
+        lp = 0.0
+        lp2 = 0.0
+        for i in range(n_samples):
+            t = i / sample_rate
+            u = i / max(1, n_samples - 1)
+            # Smooth bell swell envelope
+            env = math.sin(math.pi * u) ** 1.7
+            # Dynamic low-pass cutoff swells in the middle for an airy broadcast whoosh
+            alpha = 0.03 + 0.16 * math.sin(math.pi * u)
+            white = rng.uniform(-1.0, 1.0)
+            lp = lp + alpha * (white - lp)
+            lp2 = lp2 + alpha * (lp - lp2)
+            # Subtle tonal sweep underneath
+            freq = 150.0 + 220.0 * math.sin(math.pi * u)
+            tone = 0.18 * math.sin(2.0 * math.pi * freq * t)
+            samples.append((lp2 * 1.65 + tone) * env * 0.72)
+        _write_mono_wav(whoosh_path, samples, sample_rate)
+
+    if not pop_path.exists():
+        dur = 0.12
+        n_samples = int(sample_rate * dur)
+        samples = []
+        phase = 0.0
+        for i in range(n_samples):
+            u = i / max(1, n_samples - 1)
+            # Crisp rising pitch blip with fast exponential decay
+            freq = 460.0 + 520.0 * (u**0.65)
+            phase += 2.0 * math.pi * freq / sample_rate
+            env = math.sin(min(1.0, u * 10.0) * math.pi * 0.5) * math.exp(-u * 6.5)
+            samples.append(math.sin(phase) * env * 0.65)
+        _write_mono_wav(pop_path, samples, sample_rate)
+
+    return whoosh_path, pop_path
+
+
+def synthesize_ambient_bgm(bgm_path: Path, duration_sec: float) -> Path:
+    """
+    Synthesize a clean, subtle, royalty-free ambient news/tech broadcast pulse bed
+    via FFmpeg lavfi (112 BPM deep warm chord pulse + soft atmospheric echo).
+    Mixed at low volume (~8% / -24dB) under voiceover in Remotion.
+    """
+    bgm_path.parent.mkdir(parents=True, exist_ok=True)
+    dur = max(10.0, min(duration_sec + 2.5, 58.0))
+    fade_out_start = max(0.5, dur - 0.8)
+
+    # 112 BPM = 1.8667 beats/sec; alternates warm D-minor / C-major newsroom pad every 4s
+    expr = (
+        "0.28*sin(2*PI*if(lt(mod(t,8),4),73.42,65.41)*t)*(0.55+0.45*pow(abs(sin(PI*1.8667*t)),3))"
+        "+0.16*sin(2*PI*if(lt(mod(t,8),4),146.83,130.81)*t)*(0.6+0.4*sin(2*PI*0.25*t))"
+        "+0.12*sin(2*PI*if(lt(mod(t,8),4),220.00,196.00)*t)*(0.5+0.5*pow(abs(sin(PI*3.7333*t)),6))"
+        "+0.08*sin(2*PI*if(lt(mod(t,8),4),293.66,261.63)*t)*pow(abs(sin(PI*1.8667*t+0.8)),8)"
+    )
+
+    af_chain = (
+        f"lowpass=f=950,highpass=f=45,"
+        f"aecho=0.8:0.75:220:0.25,"
+        f"afade=t=in:st=0:d=0.6,"
+        f"afade=t=out:st={fade_out_start:.2f}:d=0.8,"
+        f"volume=0.85"
+    )
+
+    cmd = [
+        _find_binary("ffmpeg"),
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"aevalsrc='{expr}':s=44100:d={dur:.2f}",
+        "-af",
+        af_chain,
+        "-ac",
+        "2",
+        str(bgm_path),
+    ]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        logger.warning("FFmpeg BGM synthesis failed (%s); falling back to Python pad.", proc.stderr[-400:])
+        # Lightweight Python fallback if lavfi fails on any exotic FFmpeg build
+        sr = 22050
+        n = int(sr * dur)
+        samples = []
+        for i in range(n):
+            t = i / sr
+            bar = 0 if (t % 8.0) < 4.0 else 1
+            f0 = 73.42 if bar == 0 else 65.41
+            f1 = 146.83 if bar == 0 else 130.81
+            pulse = 0.55 + 0.45 * (abs(math.sin(math.pi * 1.8667 * t)) ** 3)
+            env = min(1.0, t / 0.6) * min(1.0, max(0.0, (dur - t) / 0.8))
+            val = (0.35 * math.sin(2 * math.pi * f0 * t) + 0.2 * math.sin(2 * math.pi * f1 * t)) * pulse * env
+            samples.append(val * 0.7)
+        _write_mono_wav(bgm_path, samples, sr)
+
+    logger.info("Synthesized ambient news BGM bed at %s (%.1fs).", bgm_path, dur)
+    return bgm_path
+
+
+def _resolve_remotion_cmd(remotion_dir: Path) -> List[str]:
+    """Return the command prefix to execute the local Remotion CLI."""
+    bin_name = "remotion.cmd" if os.name == "nt" else "remotion"
+    local_bin = remotion_dir / "node_modules" / ".bin" / bin_name
+    if local_bin.is_file():
+        return [str(local_bin)]
+    npx_bin = _find_binary("npx")
+    return [npx_bin, "--no-install", "remotion"]
+
+
+def stage_news_photo(image_url: str, dest_path: Path, timeout: int = 10) -> str:
+    """
+    Download the article's editorial photo and save it as a clean JPEG at
+    remotion_studio/public/news_photo.jpg for Ken Burns hero rendering.
+    Returns 'news_photo.jpg' on success, or '' if unavailable.
+    """
+    if dest_path.exists():
+        try:
+            dest_path.unlink()
+        except OSError:
+            pass
+
+    clean_url = (image_url or "").strip()
+    if not clean_url:
+        return ""
+
+    try:
+        logger.info("Downloading article photo for Remotion hero stage: %s", clean_url)
+        resp = requests.get(clean_url, headers=BROWSER_HEADERS, timeout=timeout)
+        resp.raise_for_status()
+        img = Image.open(io.BytesIO(resp.content))
+        img.load()
+        w, h = img.size
+        if w < 300 or h < 200:
+            logger.warning("Skipping low-res photo (%dx%d) for Remotion hero.", w, h)
+            return ""
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        img.convert("RGB").save(dest_path, format="JPEG", quality=92, optimize=True)
+        logger.info("Staged Remotion news photo at %s (%dx%d).", dest_path, w, h)
+        return dest_path.name
+    except Exception as exc:
+        logger.warning("Could not download Remotion news photo (%s): %s", clean_url, exc)
+        return ""
+
+
+def render_video_remotion(
+    article: Dict[str, Any],
+    script_payload: Dict[str, Any],
+    audio_path: Path,
+    audio_duration: float,
+    word_timings: List[Dict[str, Any]],
+    output_mp4: Path,
+    remotion_dir: Path = REMOTION_DIR,
+) -> Path:
+    """
+    Stage voiceover.mp3, news_photo.jpg, synthesized BGM/SFX, and props JSON into
+    remotion_studio/public/ and render the animated 1080x1920 H.264 MP4 using Remotion.
+    """
+    if not (remotion_dir / "package.json").is_file():
+        raise FileNotFoundError(
+            f"Remotion project not found at {remotion_dir}. Run npm install in remotion_studio/."
+        )
+
+    public_dir = remotion_dir / "public"
+    media_dir = public_dir / "media"
+    sfx_dir = public_dir / "sfx"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    sfx_dir.mkdir(parents=True, exist_ok=True)
+
+    # Stage voiceover.mp3 inside public/media so Remotion's staticFile() can serve it
+    staged_audio = media_dir / "voiceover.mp3"
+    shutil.copy2(audio_path, staged_audio)
+
+    # Stage real article photo inside remotion_studio/public/news_photo.jpg
+    news_photo_file = stage_news_photo(
+        image_url=str(article.get("image_url") or ""),
+        dest_path=public_dir / "news_photo.jpg",
+    )
+
+    # Ensure subtle whoosh, pop SFX, and ambient news/tech BGM bed exist
+    ensure_sfx_files(sfx_dir)
+    synthesize_ambient_bgm(sfx_dir / "bgm.wav", duration_sec=audio_duration + 2.5)
+
+    props = {
+        "article": {
+            "title": article.get("title", ""),
+            "summary": article.get("summary", ""),
+            "link": article.get("link", ""),
+            "published": article.get("published", ""),
+            "source": article.get("source_name") or article.get("source") or "Australian News",
+            "image_url": article.get("image_url", ""),
+        },
+        "generated": script_payload,
+        "audioDuration": round(audio_duration, 3),
+        "audioFile": "media/voiceover.mp3",
+        "newsPhotoFile": news_photo_file,
+        "wordTimings": word_timings,
+        "bgmFile": "sfx/bgm.wav",
+        "whooshFile": "sfx/whoosh.wav",
+        "popFile": "sfx/pop.wav",
+        "dateLabel": article.get("date_str") or datetime.now(timezone.utc).strftime("%d %b %Y").upper(),
+    }
+
+    props_file = media_dir / "props.json"
+    props_file.write_text(
+        json.dumps(props, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    output_resolved = output_mp4.resolve()
+    output_resolved.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = _resolve_remotion_cmd(remotion_dir) + [
+        "render",
+        "src/index.ts",
+        "OzUnpackedReel",
+        str(output_resolved),
+        f"--props={props_file.resolve()}",
+        "--codec=h264",
+        "--pixel-format=yuv420p",
+        "--crf=20",
+        "--audio-codec=aac",
+        "--audio-bitrate=192k",
+        "--overwrite",
+    ]
+
+    logger.info(
+        "Rendering motion-graphics video %s (%.2fs, %d scenes) with Remotion...",
+        output_resolved,
+        audio_duration,
+        1 + len(script_payload.get("slides") or []),
+    )
+
+    proc = subprocess.run(
+        cmd,
+        cwd=str(remotion_dir),
+        env=_build_subprocess_env(),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        logger.error("Remotion stdout:\n%s", proc.stdout[-3000:] if proc.stdout else "")
+        logger.error("Remotion stderr:\n%s", proc.stderr[-3000:] if proc.stderr else "")
+        raise RuntimeError(f"Remotion render failed with exit code {proc.returncode}")
+
+    if not output_resolved.exists() or output_resolved.stat().st_size == 0:
+        raise RuntimeError(f"Remotion exited 0 but {output_resolved} was not produced.")
+
+    logger.info(
+        "Motion-graphics video rendered to %s (%.2f MB).",
+        output_resolved,
+        output_resolved.stat().st_size / (1024 * 1024),
+    )
+    return output_resolved
+
+
+def create_infographic_video(
+    script_payload: Dict[str, Any],
+    source_name: str,
+    voiceover_path: str = "voiceover.mp3",
+    output_video_path: str = "output.mp4",
+    skip_tts: bool = False,
+    article: Optional[Dict[str, str]] = None,
+    word_timings_path: Optional[str] = "word_timings.json",
+) -> Dict[str, Any]:
+    """
+    Full motion-graphics video creation pipeline:
+    1. Synthesize Australian English voiceover.mp3 + word_timings.json with edge-tts.
+    2. Stage media, ambient news BGM, SFX, and props into remotion_studio/public/.
+    3. Render 1080x1920 30fps MP4 with Remotion.
+    """
+    audio_file = Path(voiceover_path)
+    word_timings: List[Dict[str, Any]] = []
+
+    if not skip_tts:
+        audio_file, audio_duration, word_timings = generate_voiceover(
+            script_payload["voiceover_script"],
+            output_mp3=voiceover_path,
+            word_timings_path=word_timings_path,
+        )
+    else:
+        if not audio_file.exists():
+            raise FileNotFoundError(f"skip_tts=True but {audio_file} does not exist.")
+        audio_duration = get_audio_duration(audio_file)
+        if word_timings_path and Path(word_timings_path).is_file():
+            loaded = json.loads(Path(word_timings_path).read_text(encoding="utf-8"))
+            word_timings = loaded.get("words", []) if isinstance(loaded, dict) else loaded
+
+    article_payload = article or {
+        "title": script_payload.get("hook", ""),
+        "summary": "",
+        "link": "",
+        "published": "",
+        "source": source_name,
+    }
+
+    output_path = render_video_remotion(
+        article=article_payload,
+        script_payload=script_payload,
+        audio_path=audio_file,
+        audio_duration=audio_duration,
+        word_timings=word_timings,
+        output_mp4=Path(output_video_path),
+    )
+
+    return {
+        "output_video_path": str(output_path),
+        "audio_duration": round(audio_duration, 3),
+        "word_timings": word_timings,
+    }
