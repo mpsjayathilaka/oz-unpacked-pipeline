@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 NEWS_AND_POLITICS_CATEGORY_ID = "25"
+VALID_PRIVACY_STATUSES = {"public", "private", "unlisted"}
 
 
 def _build_youtube_client():
@@ -43,24 +45,53 @@ def _build_youtube_client():
         client_secret=client_secret,
         scopes=[YOUTUBE_UPLOAD_SCOPE],
     )
-    creds.refresh(Request())
+    try:
+        creds.refresh(Request())
+    except RefreshError as exc:
+        raise RuntimeError(
+            "YouTube OAuth2 refresh failed (token expired or revoked). "
+            "If your Google Auth app is still in Testing mode, refresh tokens expire "
+            "after ~7 days—re-authorize YT_REFRESH_TOKEN or publish the OAuth consent "
+            f"screen to Production. Original error: {exc}"
+        ) from exc
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
+
+
+def _resolve_privacy_status(privacy_status: Optional[str]) -> str:
+    """
+    Resolve YouTube visibility: an explicit `privacy_status` argument always overrides
+    YT_PRIVACY_STATUS; fall back to YT_PRIVACY_STATUS only when the argument is None.
+    Note: Google's current videos.insert docs no longer lock unverified projects to
+    private (up to default quota), while keeping 'private' safest for automated tests.
+    """
+    if privacy_status is not None and privacy_status.strip():
+        privacy = privacy_status.strip().lower()
+    else:
+        privacy = os.getenv("YT_PRIVACY_STATUS", "").strip().lower() or "public"
+
+    if privacy not in VALID_PRIVACY_STATUSES:
+        raise ValueError(
+            f"Invalid YouTube privacy status '{privacy}'. "
+            f"Expected one of: {sorted(VALID_PRIVACY_STATUSES)}."
+        )
+    return privacy
 
 
 def upload_youtube_short(
     video_path: str,
     title: str,
     description: str,
-    privacy_status: str = "public",
+    privacy_status: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Upload an MP4 video as a YouTube Short (categoryId='25' News & Politics).
+    Pass `privacy_status='private'` explicitly to override any YT_PRIVACY_STATUS env var.
     """
     file_path = Path(video_path)
     if not file_path.exists():
         raise FileNotFoundError(f"Video file not found: {video_path}")
 
-    privacy = os.getenv("YT_PRIVACY_STATUS", privacy_status).strip() or "public"
+    privacy = _resolve_privacy_status(privacy_status)
     youtube = _build_youtube_client()
 
     body = {

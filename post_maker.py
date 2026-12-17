@@ -142,6 +142,13 @@ def _is_dry_run() -> bool:
     return os.getenv("DRY_RUN", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _has_fb_credentials() -> bool:
+    return bool(
+        os.getenv("FB_PAGE_ID", "").strip()
+        and os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+    )
+
+
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     """Locate an installed sans-serif TrueType font across Linux/macOS/Windows."""
     candidates = FONT_BOLD_CANDIDATES if bold else FONT_REGULAR_CANDIDATES
@@ -773,8 +780,17 @@ def run_post_pipeline() -> int:
     dry_run = _is_dry_run()
     logger.info("Starting Oz Unpacked Editorial Photo Post pipeline (DRY_RUN=%s)...", dry_run)
 
+    # Validate Facebook credentials upfront when not in dry-run so we never waste
+    # Gemini API quota or PNG rendering if live credentials are missing.
+    if not dry_run and not _has_fb_credentials():
+        logger.warning(
+            "DRY_RUN=false but FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN are missing. "
+            "Skipping Gemini generation and card rendering; exiting cleanly."
+        )
+        return 0
+
     # 1. Fetch latest unposted Australian news article with image + full text
-    article = fetch_latest_unposted_article_rich(posted_file=POSTED_FILE)
+    article = fetch_latest_unposted_article_rich(posted_file=POSTED_FILE, skip_platform="facebook")
     if not article:
         logger.info("No new unposted articles found. Exiting cleanly.")
         return 0

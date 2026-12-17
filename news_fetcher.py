@@ -76,8 +76,11 @@ _BOILERPLATE_PREFIXES = (
 )
 
 
+PARTIAL_PREFIX = "partial:"
+
+
 def load_posted_urls(filepath: str = "posted_news.txt") -> Set[str]:
-    """Load previously posted article URLs from the tracking file."""
+    """Load fully posted article URLs from the tracking file (excludes partial markers)."""
     path = Path(filepath)
     if not path.exists():
         return set()
@@ -85,22 +88,78 @@ def load_posted_urls(filepath: str = "posted_news.txt") -> Set[str]:
     return {
         line.strip()
         for line in lines
-        if line.strip() and not line.strip().startswith("#")
+        if line.strip()
+        and not line.strip().startswith("#")
+        and not line.strip().startswith(PARTIAL_PREFIX)
     }
 
 
+def load_platform_posted_urls(filepath: str = "posted_news.txt") -> Dict[str, Set[str]]:
+    """
+    Load per-platform partial post records (`partial:<platform>|<url>`) so a partial
+    failure on one platform can be retried cleanly without duplicating on the platform
+    that already succeeded.
+    """
+    path = Path(filepath)
+    platform_map: Dict[str, Set[str]] = {}
+    if not path.exists():
+        return platform_map
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line.startswith(PARTIAL_PREFIX) or "|" not in line:
+            continue
+        head, url = line.split("|", 1)
+        platform = head[len(PARTIAL_PREFIX):].strip().lower()
+        clean_url = url.strip()
+        if platform and clean_url:
+            platform_map.setdefault(platform, set()).add(clean_url)
+    return platform_map
+
+
+def mark_platform_posted(
+    url: str,
+    platform: str,
+    filepath: str = "posted_news.txt",
+) -> None:
+    """Record that `url` succeeded on a single `platform` (`facebook` or `youtube`)."""
+    clean_url = url.strip()
+    clean_platform = platform.strip().lower()
+    if not clean_url or not clean_platform:
+        return
+    if clean_url in load_posted_urls(filepath):
+        return
+    marker = f"{PARTIAL_PREFIX}{clean_platform}|{clean_url}"
+    path = Path(filepath)
+    existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    if marker in {l.strip() for l in existing_lines}:
+        return
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(f"{marker}\n")
+    logger.info("Recorded partial %s publish in %s: %s", clean_platform, filepath, clean_url)
+
+
 def mark_as_posted(url: str, filepath: str = "posted_news.txt") -> None:
-    """Append a successfully posted article URL to the tracking file."""
+    """
+    Record an article URL as fully posted across all target platforms, collapsing any
+    prior `partial:<platform>|<url>` markers for the same URL.
+    """
     clean_url = url.strip()
     if not clean_url:
         return
     path = Path(filepath)
-    existing = load_posted_urls(filepath)
-    if clean_url in existing:
-        return
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(f"{clean_url}\n")
-    logger.info("Recorded posted URL in %s: %s", filepath, clean_url)
+    existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    cleaned_lines = [
+        l for l in existing_lines
+        if not (
+            l.strip().startswith(PARTIAL_PREFIX)
+            and "|" in l
+            and l.split("|", 1)[1].strip() == clean_url
+        )
+    ]
+    if clean_url not in {l.strip() for l in cleaned_lines}:
+        cleaned_lines.append(clean_url)
+    path.write_text("\n".join(cleaned_lines) + ("\n" if cleaned_lines else ""), encoding="utf-8")
+    logger.info("Recorded fully posted URL in %s: %s", filepath, clean_url)
 
 
 def _clean_html(raw_text: str) -> str:
@@ -403,9 +462,12 @@ def _fetch_feed(url: str) -> feedparser.FeedParserDict:
 
 def _find_latest_unposted_entry(
     posted_file: str = "posted_news.txt",
+    skip_platform: Optional[str] = None,
 ) -> Optional[Tuple[Dict[str, str], Any]]:
     """Internal helper returning both the normalized article dict and raw RSS entry."""
     posted_urls = load_posted_urls(posted_file)
+    if skip_platform:
+        posted_urls |= load_platform_posted_urls(posted_file).get(skip_platform.lower(), set())
     logger.info("Loaded %d previously posted URL(s) from %s.", len(posted_urls), posted_file)
 
     for source_name, feed_url in RSS_FEEDS:
@@ -475,6 +537,7 @@ def fetch_latest_unposted_article(
 
 def fetch_latest_unposted_article_rich(
     posted_file: str = "posted_news.txt",
+    skip_platform: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Fetch the latest unposted Australian news article enriched with:
@@ -483,7 +546,7 @@ def fetch_latest_unposted_article_rich(
       - source_name (clean publisher label)
       - date_str (formatted e.g. '17 DEC 2026')
     """
-    found = _find_latest_unposted_entry(posted_file=posted_file)
+    found = _find_latest_unposted_entry(posted_file=posted_file, skip_platform=skip_platform)
     if not found:
         return None
 

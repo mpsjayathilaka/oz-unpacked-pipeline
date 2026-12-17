@@ -12,7 +12,12 @@ import sys
 from pathlib import Path
 
 from ai_generator import generate_infographic_content
-from news_fetcher import fetch_latest_unposted_article_rich, mark_as_posted
+from news_fetcher import (
+    fetch_latest_unposted_article_rich,
+    load_platform_posted_urls,
+    mark_as_posted,
+    mark_platform_posted,
+)
 from uploader_fb import upload_facebook_reel
 from uploader_yt import upload_youtube_short
 from video_maker import create_infographic_video
@@ -120,51 +125,119 @@ def run_pipeline() -> int:
         )
         return 0
 
-    # 5. Publish to Facebook Reels & YouTube Shorts
+    # 5. Publish to Facebook Reels & YouTube Shorts (tracked independently per platform)
+    fb_configured = _has_fb_credentials()
+    yt_configured = _has_yt_credentials()
+    partial_posted = load_platform_posted_urls(POSTED_FILE)
+    article_link = article["link"]
+
+    fb_already_done = article_link in partial_posted.get("facebook", set())
+    yt_already_done = article_link in partial_posted.get("youtube", set())
+
+    platform_results: dict[str, dict[str, object]] = {
+        "facebook": {
+            "configured": fb_configured,
+            "status": "already_posted" if fb_already_done else "skipped",
+        },
+        "youtube": {
+            "configured": yt_configured,
+            "status": "already_posted" if yt_already_done else "skipped",
+        },
+    }
     published_platforms = []
     errors = []
 
-    if _has_fb_credentials():
+    if fb_configured and not fb_already_done:
         try:
             fb_res = upload_facebook_reel(
                 video_path=OUTPUT_VIDEO_FILE,
                 caption=script_payload["fb_caption"],
             )
+            platform_results["facebook"] = {
+                "configured": True,
+                "status": "ok",
+                "video_id": fb_res.get("video_id"),
+                "published": fb_res.get("published", True),
+            }
             published_platforms.append(f"Facebook Reels (id={fb_res['video_id']})")
         except Exception as exc:
             logger.exception("Facebook Reels upload failed: %s", exc)
+            platform_results["facebook"] = {
+                "configured": True,
+                "status": "failed",
+                "error": str(exc),
+            }
             errors.append(f"Facebook: {exc}")
+    elif fb_already_done:
+        logger.info("Skipping Facebook Reels (already published on an earlier partial run).")
     else:
         logger.warning("Facebook credentials not configured; skipping Facebook Reels.")
 
-    if _has_yt_credentials():
+    if yt_configured and not yt_already_done:
         try:
             yt_res = upload_youtube_short(
                 video_path=OUTPUT_VIDEO_FILE,
                 title=script_payload["yt_title"],
                 description=script_payload["yt_description"],
             )
+            platform_results["youtube"] = {
+                "configured": True,
+                "status": "ok",
+                "video_id": yt_res.get("video_id"),
+            }
             published_platforms.append(f"YouTube Shorts (id={yt_res['video_id']})")
         except Exception as exc:
             logger.exception("YouTube Shorts upload failed: %s", exc)
+            platform_results["youtube"] = {
+                "configured": True,
+                "status": "failed",
+                "error": str(exc),
+            }
             errors.append(f"YouTube: {exc}")
+    elif yt_already_done:
+        logger.info("Skipping YouTube Shorts (already published on an earlier partial run).")
     else:
         logger.warning("YouTube credentials not configured; skipping YouTube Shorts.")
 
-    if not published_platforms:
+    metadata_dump["publish_results"] = platform_results
+    Path(METADATA_FILE).write_text(
+        json.dumps(metadata_dump, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    fb_done = (not fb_configured) or platform_results["facebook"]["status"] in {"ok", "already_posted"}
+    yt_done = (not yt_configured) or platform_results["youtube"]["status"] in {"ok", "already_posted"}
+
+    if not fb_configured and not yt_configured:
+        logger.error("No platform credentials configured. Not marking article as posted.")
+        return 1
+
+    if not published_platforms and not (fb_done and yt_done):
         logger.error(
-            "No platform succeeded (errors=%s). Not marking article as posted.",
-            errors or "no credentials configured",
+            "All attempted platforms failed (errors=%s). Not marking article as posted.",
+            errors,
         )
         return 1
 
-    # 6. Mark article as posted so it is never processed twice
-    mark_as_posted(article["link"], filepath=POSTED_FILE)
-    logger.info("Published successfully to: %s", ", ".join(published_platforms))
+    # 6. Persist exact per-platform status so partial failures never drop the failed platform
+    #    and never duplicate uploads on the platform that already succeeded.
+    if fb_done and yt_done:
+        mark_as_posted(article_link, filepath=POSTED_FILE)
+        logger.info("Published successfully to all configured platforms: %s", ", ".join(published_platforms))
+        return 0
 
-    if errors:
-        logger.warning("Partial failure occurred on another platform: %s", errors)
+    for plat in ("facebook", "youtube"):
+        if platform_results[plat]["status"] == "ok":
+            mark_platform_posted(article_link, plat, filepath=POSTED_FILE)
 
+    logger.warning(
+        "Partial publish occurred — succeeded: %s; failed: %s. "
+        "Recorded only the succeeded platform(s) in %s so the failed platform will retry next run "
+        "without duplicating the succeeded platform.",
+        published_platforms,
+        errors,
+        POSTED_FILE,
+    )
     return 0
 
 
