@@ -44,6 +44,8 @@ from video_maker import (
     _build_subprocess_env,
     _find_binary,
     _resolve_remotion_cmd,
+    build_sfx_file_map,
+    duck_bgm_against_voiceover,
     ensure_sfx_files,
     generate_voiceover,
 )
@@ -214,13 +216,25 @@ def stage_and_render_longform(
     sfx_dir.mkdir(parents=True, exist_ok=True)
 
     ensure_sfx_files(sfx_dir)
-    sfx_files: Dict[str, str] = {}
-    for sfx_name in ("whoosh", "pop", "chime", "stamp", "ding"):
-        if (sfx_dir / f"{sfx_name}.wav").is_file():
-            sfx_files[sfx_name] = f"sfx/{sfx_name}.wav"
+    sfx_files = build_sfx_file_map(sfx_dir)
 
     bgm_file = lf_dir / "bgm_longform.wav"
     _synthesize_longform_bgm(bgm_file, duration_sec=total_duration_sec)
+
+    # Align per-scene voiceover tracks to TransitionSeries start offsets and auto-duck BGM
+    lf_audio_tracks: List[Tuple[Path, float]] = []
+    cursor_frames = 0
+    for idx, sc in enumerate(rendered_scenes):
+        rel_audio = str(sc.get("audioFile") or "").strip()
+        if rel_audio:
+            lf_audio_tracks.append((public_dir / rel_audio, cursor_frames / LONGFORM_FPS))
+        sc_frames = max(90, int(sc.get("durationInFrames") or 600))
+        cursor_frames += sc_frames - (LONGFORM_TRANSITION_FRAMES if idx < len(rendered_scenes) - 1 else 0)
+
+    _, bgm_pre_ducked = duck_bgm_against_voiceover(
+        bgm_path=bgm_file,
+        scene_audio_tracks=lf_audio_tracks or None,
+    )
 
     # Optional visual fallback photo for MediaKenBurns scenes (strictly zero SOURCE/PHOTO overlays)
     media_photo_path = lf_dir / "media_photo.jpg"
@@ -261,6 +275,7 @@ def stage_and_render_longform(
         "mediaPhotoFile": media_photo_rel,
         "visualMode": visual_mode,
         "bgmFile": "longform/bgm_longform.wav" if bgm_file.is_file() else "",
+        "bgmPreDucked": bgm_pre_ducked,
         "whooshFile": sfx_files.get("whoosh", ""),
         "popFile": sfx_files.get("pop", ""),
         "sfxFiles": sfx_files,

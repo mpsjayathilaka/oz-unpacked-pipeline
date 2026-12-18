@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   Audio,
   interpolate,
-  Sequence,
   spring,
   staticFile,
   useCurrentFrame,
@@ -31,6 +30,7 @@ import {
   MediaKenBurns,
   StampOutro,
 } from "./LegoModules";
+import { SceneTransitionSfxLayer } from "./SfxTriggers";
 import {
   getScenePalette,
   SfxFileMap,
@@ -49,6 +49,7 @@ interface StoryboardCompositionProps {
   visualMode?: VisualMode;
   cameraMotion: CameraMotion;
   bgmFile?: string;
+  bgmPreDucked?: boolean;
   sfxFiles?: SfxFileMap;
   fallbackAudioFile?: string;
   fallbackWordTimings?: WordTiming[];
@@ -211,6 +212,7 @@ const StoryboardSceneCanvas: React.FC<{
   keyTakeaway?: string;
   cameraMotion: CameraMotion;
   ctaQuestionFallback: string;
+  sfxFiles?: SfxFileMap;
 }> = ({
   scene,
   sceneIdx,
@@ -220,6 +222,7 @@ const StoryboardSceneCanvas: React.FC<{
   keyTakeaway,
   cameraMotion,
   ctaQuestionFallback,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -239,6 +242,7 @@ const StoryboardSceneCanvas: React.FC<{
     isSpeaking,
     topicTitle: keyTakeaway || scene.on_screen_data.headline || "Oz Unpacked",
     ctaQuestionFallback,
+    sfxFiles,
   };
 
   const moduleProps = {
@@ -357,6 +361,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
   visualMode,
   cameraMotion,
   bgmFile,
+  bgmPreDucked,
   sfxFiles,
   fallbackAudioFile,
 }) => {
@@ -435,7 +440,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         <Audio src={staticFile(fallbackAudioFile)} volume={1.0} />
       )}
 
-      {/* Voice-Reactive Ducked Ambient News BGM Bed */}
+      {/* Voice-Reactive Ducked Ambient News BGM Bed (pre-ducked via FFmpeg sidechaincompress or live envelope fallback) */}
       {bgmFile && (
         <Audio
           src={staticFile(bgmFile)}
@@ -450,6 +455,9 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
               [1, 0],
               { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
             );
+            if (bgmPreDucked) {
+              return 0.11 * fadeIn * fadeOut;
+            }
             const tSec = f / fps;
             const duckVol = 0.04;
             const idleVol = 0.12;
@@ -475,21 +483,14 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         />
       )}
 
-      {/* Per-Scene Synced SFX Hits */}
-      {sfxFiles &&
-        safeScenes.map((scene, idx) => {
-          const sfxPath = sfxFiles[scene.sfx] || sfxFiles.whoosh;
-          if (!sfxPath) return null;
-          const startFrame = Math.max(0, (sceneStarts[idx] || 0) + (idx === 0 ? 1 : -1));
-          return (
-            <Sequence key={`sfx-${idx}`} from={startFrame} durationInFrames={22}>
-              <Audio
-                src={staticFile(sfxPath)}
-                volume={scene.sfx === "stamp" ? 0.24 : 0.18}
-              />
-            </Sequence>
-          );
-        })}
+      {/* Frame-Synced Transition Whoosh & Per-Scene Semantic SFX Hits */}
+      <SceneTransitionSfxLayer
+        scenes={safeScenes}
+        sceneStarts={sceneStarts}
+        transitionFrames={STORYBOARD_TRANSITION_FRAMES}
+        sfxFiles={sfxFiles}
+        gainScale={1.0}
+      />
 
       {/* Fast-Paced Alternating Scenes with 5 Non-Repeating Beat-Driven Custom Transitions */}
       <TransitionSeries>
@@ -511,6 +512,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
                 keyTakeaway={keyTakeaway}
                 cameraMotion={cameraMotion}
                 ctaQuestionFallback={ctaQuestion}
+                sfxFiles={sfxFiles}
               />
             </TransitionSeries.Sequence>
           </React.Fragment>

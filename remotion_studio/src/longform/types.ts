@@ -50,6 +50,7 @@ export interface OzLongformProps extends Record<string, unknown> {
   mediaPhotoFile?: string;
   visualMode?: VisualMode;
   bgmFile?: string;
+  bgmPreDucked?: boolean;
   whooshFile?: string;
   popFile?: string;
   sfxFiles?: SfxFileMap;

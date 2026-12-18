@@ -28,7 +28,15 @@ export type SamPose =
   | "surprised_jump"
   | "thinking_tilt"
   | "celebrating";
-export type SfxName = "whoosh" | "chime" | "pop" | "stamp" | "ding";
+export type SfxName =
+  | "whoosh"
+  | "chime"
+  | "coin_chime"
+  | "pop"
+  | "stamp"
+  | "stamp_thud"
+  | "data_tick"
+  | "ding";
 export type TransitionKind =
   | "morph_wipe"
   | "circular_iris"
@@ -86,8 +94,11 @@ export interface StoryboardScene {
 export interface SfxFileMap {
   whoosh?: string;
   pop?: string;
+  coin_chime?: string;
   chime?: string;
+  stamp_thud?: string;
   stamp?: string;
+  data_tick?: string;
   ding?: string;
 }
 

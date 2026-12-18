@@ -37,6 +37,7 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = (props) => {
         visualMode={props.visualMode}
         cameraMotion={props.cameraMotion || "zoom-in"}
         bgmFile={props.bgmFile}
+        bgmPreDucked={props.bgmPreDucked}
         sfxFiles={
           props.sfxFiles || {
             whoosh: props.whooshFile,

@@ -3,13 +3,13 @@ import {
   AbsoluteFill,
   Audio,
   interpolate,
-  Sequence,
   spring,
   staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
 import { linearTiming, TransitionSeries } from "@remotion/transitions";
+import { SceneTransitionSfxLayer } from "../storyboard/SfxTriggers";
 import {
   getScenePalette,
   SfxFileMap,
@@ -47,6 +47,7 @@ export interface WidescreenStoryboardProps {
   mediaPhotoFile?: string;
   visualMode?: VisualMode;
   bgmFile?: string;
+  bgmPreDucked?: boolean;
   sfxFiles?: SfxFileMap;
   dateLabel: string;
 }
@@ -203,7 +204,8 @@ const WidescreenSceneCanvas: React.FC<{
   visualMode?: VisualMode;
   ctaQuestionFallback: string;
   topicTitle: string;
-}> = ({ scene, sceneIdx, mediaPhotoFile, visualMode, ctaQuestionFallback, topicTitle }) => {
+  sfxFiles?: SfxFileMap;
+}> = ({ scene, sceneIdx, mediaPhotoFile, visualMode, ctaQuestionFallback, topicTitle, sfxFiles }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = getScenePalette(scene.bg_theme, scene.accent_color);
@@ -222,6 +224,7 @@ const WidescreenSceneCanvas: React.FC<{
     isSpeaking,
     topicTitle,
     ctaQuestionFallback,
+    sfxFiles,
   };
 
   const legacyProps = {
@@ -331,6 +334,7 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
   mediaPhotoFile,
   visualMode,
   bgmFile,
+  bgmPreDucked,
   sfxFiles,
   dateLabel,
 }) => {
@@ -400,7 +404,7 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
 
   return (
     <AbsoluteFill style={{ backgroundColor: STYLE_GUIDE.navy }}>
-      {/* Voice-Reactive Ducked Ambient BGM Bed */}
+      {/* Voice-Reactive Ducked Ambient BGM Bed (pre-ducked via FFmpeg sidechaincompress or live envelope fallback) */}
       {bgmFile && (
         <Audio
           src={staticFile(bgmFile)}
@@ -415,6 +419,9 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
               [1, 0],
               { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
             );
+            if (bgmPreDucked) {
+              return 0.095 * fadeIn * fadeOut;
+            }
             const tSec = f / fps;
             const duckVol = 0.04;
             const idleVol = 0.105;
@@ -440,21 +447,14 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
         />
       )}
 
-      {/* Optional Per-Scene SFX Cues (gracefully skipped if audio file is missing) */}
-      {sfxFiles &&
-        safeScenes.map((scene, idx) => {
-          const sfxPath = sfxFiles[scene.sfx] || sfxFiles.whoosh || "";
-          if (!sfxPath) return null;
-          const startFrame = Math.max(0, (sceneStarts[idx] || 0) + (idx === 0 ? 1 : -2));
-          return (
-            <Sequence key={`lf-sfx-${idx}`} from={startFrame} durationInFrames={22}>
-              <Audio
-                src={staticFile(sfxPath)}
-                volume={scene.sfx === "stamp" ? 0.24 : 0.16}
-              />
-            </Sequence>
-          );
-        })}
+      {/* Frame-Synced Transition Whoosh & Per-Scene Semantic SFX Hits */}
+      <SceneTransitionSfxLayer
+        scenes={safeScenes}
+        sceneStarts={sceneStarts}
+        transitionFrames={LONGFORM_TRANSITION_FRAMES}
+        sfxFiles={sfxFiles}
+        gainScale={0.92}
+      />
 
       {/* 6-8 Dynamic Scenes with Rotating Non-Repeating Beat-Driven Custom Transitions */}
       <TransitionSeries>
@@ -474,6 +474,7 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
                 visualMode={visualMode}
                 ctaQuestionFallback={ctaQuestion}
                 topicTitle={topicTitle}
+                sfxFiles={sfxFiles}
               />
             </TransitionSeries.Sequence>
           </React.Fragment>

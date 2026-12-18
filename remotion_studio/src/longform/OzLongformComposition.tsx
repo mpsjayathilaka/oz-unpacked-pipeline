@@ -44,6 +44,7 @@ export const OzLongformComposition: React.FC<OzLongformProps> = (props) => {
         mediaPhotoFile={props.mediaPhotoFile}
         visualMode={props.visualMode}
         bgmFile={props.bgmFile}
+        bgmPreDucked={props.bgmPreDucked}
         sfxFiles={
           props.sfxFiles ||
           (props.whooshFile || props.popFile

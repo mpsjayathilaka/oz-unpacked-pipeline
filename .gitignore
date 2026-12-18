@@ -8,6 +8,12 @@ remotion_studio/node_modules/
 *.mp4
 *.mp3
 *.wav
+!remotion_studio/public/sfx/whoosh.wav
+!remotion_studio/public/sfx/pop.wav
+!remotion_studio/public/sfx/coin_chime.wav
+!remotion_studio/public/sfx/stamp_thud.wav
+!remotion_studio/public/sfx/data_tick.wav
+!remotion_studio/public/sfx/ding.wav
 metadata.json
 word_timings.json
 post_output.png
@@ -17,7 +23,13 @@ longform_thumb.png
 longform_metadata.json
 longform_preview_stills/
 remotion_studio/public/media/
-remotion_studio/public/sfx/
+remotion_studio/public/sfx/*
+!remotion_studio/public/sfx/whoosh.wav
+!remotion_studio/public/sfx/pop.wav
+!remotion_studio/public/sfx/coin_chime.wav
+!remotion_studio/public/sfx/stamp_thud.wav
+!remotion_studio/public/sfx/data_tick.wav
+!remotion_studio/public/sfx/ding.wav
 remotion_studio/public/longform/
 remotion_studio/public/news_photo.jpg
 remotion_studio/out/

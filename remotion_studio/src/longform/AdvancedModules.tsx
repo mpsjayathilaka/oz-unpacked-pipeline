@@ -7,10 +7,12 @@ import {
 } from "remotion";
 import {
   ScenePalette,
+  SfxFileMap,
   StoryboardDataItem,
   StoryboardScene,
   STYLE_GUIDE,
 } from "../storyboard/types";
+import { SfxTrigger } from "../storyboard/SfxTriggers";
 import { SamRig } from "./SamRig";
 
 export interface AdvancedModuleProps {
@@ -19,6 +21,7 @@ export interface AdvancedModuleProps {
   isSpeaking: boolean;
   topicTitle: string;
   ctaQuestionFallback: string;
+  sfxFiles?: SfxFileMap;
 }
 
 const STAGE_16X9: React.CSSProperties = {
@@ -195,6 +198,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -440,46 +444,68 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const coinSfxLayer = sfxFiles ? (
+    <>
+      <SfxTrigger from={isVertical ? 10 : 18} cue="data_tick" sfxFiles={sfxFiles} volume={0.11} durationInFrames={8} />
+      {coinLaunches.map((coin, idx) => (
+        <SfxTrigger
+          key={`coin-sfx-${idx}`}
+          from={coin.startFrame + 24}
+          cue="coin_chime"
+          sfxFiles={sfxFiles}
+          volume={0.11}
+          durationInFrames={18}
+        />
+      ))}
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "THRESHOLD GATE"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "surprised_jump"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={196}
-        />
-        {physicsVaultCard}
-      </div>
+      <>
+        {coinSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "THRESHOLD GATE"}
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "surprised_jump"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={196}
+          />
+          {physicsVaultCard}
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 38, height: "100%" }}>
-        <div style={{ flex: "0 0 41%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%", paddingTop: 10 }}>
-          <div>
-            <KickerBadge text={scene.chapter_label || "THRESHOLD GATE"} palette={palette} />
-            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 56, lineHeight: 1.05, letterSpacing: "-0.02em", color: palette.textPrimary }}>
-              {osd.headline}
-            </div>
-            {osd.subtitle && (
-              <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 24, lineHeight: 1.35, color: palette.textSecondary }}>
-                {osd.subtitle}
+    <>
+      {coinSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 38, height: "100%" }}>
+          <div style={{ flex: "0 0 41%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%", paddingTop: 10 }}>
+            <div>
+              <KickerBadge text={scene.chapter_label || "THRESHOLD GATE"} palette={palette} />
+              <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 56, lineHeight: 1.05, letterSpacing: "-0.02em", color: palette.textPrimary }}>
+                {osd.headline}
               </div>
-            )}
+              {osd.subtitle && (
+                <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 24, lineHeight: 1.35, color: palette.textSecondary }}>
+                  {osd.subtitle}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 18 }}>
+              <SamRig pose={scene.sam_pose || "surprised_jump"} isSpeaking={isSpeaking} palette={palette} height={340} note={osd.sam_note} />
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 18 }}>
-            <SamRig pose={scene.sam_pose || "surprised_jump"} isSpeaking={isSpeaking} palette={palette} height={340} note={osd.sam_note} />
-          </div>
+          {physicsVaultCard}
         </div>
-        {physicsVaultCard}
       </div>
-    </div>
+    </>
   );
 };
 
@@ -504,6 +530,7 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
@@ -667,11 +694,22 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const mapSfxLayer = sfxFiles ? (
+    <>
+      {activeCities.slice(0, 4).map((_, idx) => (
+        <SfxTrigger key={`pin-sfx-${idx}`} from={8 + idx * 7} cue="pop" sfxFiles={sfxFiles} volume={0.10} durationInFrames={10} />
+      ))}
+      <SfxTrigger from={isVertical ? 36 : 44} cue="ding" sfxFiles={sfxFiles} volume={0.11} durationInFrames={18} />
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "AUSTRALIA MAP"}
+      <>
+        {mapSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "AUSTRALIA MAP"}
           headline={osd.headline}
           subtitle={osd.subtitle}
           samPose={scene.sam_pose || "pointing_at_graph"}
@@ -708,62 +746,66 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
             })}
           </div>
         )}
-      </div>
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
-        {mapViewport}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
-          <div>
-            <KickerBadge text={scene.chapter_label || "REGIONAL MAP"} palette={palette} />
-            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 52, lineHeight: 1.06, letterSpacing: "-0.02em", color: palette.textPrimary }}>
-              {osd.headline}
+    <>
+      {mapSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
+          {mapViewport}
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
+            <div>
+              <KickerBadge text={scene.chapter_label || "REGIONAL MAP"} palette={palette} />
+              <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 52, lineHeight: 1.06, letterSpacing: "-0.02em", color: palette.textPrimary }}>
+                {osd.headline}
+              </div>
+              {osd.subtitle && (
+                <div style={{ marginTop: 12, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.35, color: palette.textSecondary }}>
+                  {osd.subtitle}
+                </div>
+              )}
+              {osd.items && osd.items.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 22 }}>
+                  {osd.items.slice(0, 3).map((item, idx) => {
+                    const pop = spring({ frame: Math.max(0, frame - 16 - idx * 8), fps, config: { damping: 13, stiffness: 190 } });
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: "14px 20px",
+                          borderRadius: 18,
+                          background: item.highlight ? palette.accentSoft : palette.cardBg,
+                          border: `2px solid ${item.highlight ? palette.accent : palette.cardBorder}`,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          transform: `translateX(${(1 - pop) * 30}px)`,
+                          opacity: pop,
+                        }}
+                      >
+                        <span style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 23, color: palette.textPrimary }}>
+                          {item.label}
+                        </span>
+                        <span style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 24, color: item.highlight ? palette.accent : palette.textSecondary }}>
+                          {item.value}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            {osd.subtitle && (
-              <div style={{ marginTop: 12, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.35, color: palette.textSecondary }}>
-                {osd.subtitle}
-              </div>
-            )}
-            {osd.items && osd.items.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 22 }}>
-                {osd.items.slice(0, 3).map((item, idx) => {
-                  const pop = spring({ frame: Math.max(0, frame - 16 - idx * 8), fps, config: { damping: 13, stiffness: 190 } });
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: "14px 20px",
-                        borderRadius: 18,
-                        background: item.highlight ? palette.accentSoft : palette.cardBg,
-                        border: `2px solid ${item.highlight ? palette.accent : palette.cardBorder}`,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        transform: `translateX(${(1 - pop) * 30}px)`,
-                        opacity: pop,
-                      }}
-                    >
-                      <span style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 23, color: palette.textPrimary }}>
-                        {item.label}
-                      </span>
-                      <span style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 24, color: item.highlight ? palette.accent : palette.textSecondary }}>
-                        {item.value}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", paddingRight: 10 }}>
-            <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={265} note={osd.sam_note} flipX />
+            <div style={{ display: "flex", justifyContent: "flex-end", paddingRight: 10 }}>
+              <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={265} note={osd.sam_note} flipX />
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -774,6 +816,7 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -975,46 +1018,68 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const peakIdx = Math.max(
+    1,
+    rawItems.findIndex((r) => r.highlight)
+  );
+  const peakFrame = Math.round(
+    10 + (peakIdx / Math.max(1, rawItems.length - 1)) * (isVertical ? 26 : 34)
+  );
+  const chartSfxLayer = sfxFiles ? (
+    <>
+      {[10, 18, 26].map((fTick, idx) => (
+        <SfxTrigger key={`tick-sfx-${idx}`} from={fTick} cue="data_tick" sfxFiles={sfxFiles} volume={0.09} durationInFrames={6} />
+      ))}
+      <SfxTrigger from={peakFrame} cue="ding" sfxFiles={sfxFiles} volume={0.13} durationInFrames={18} />
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "LIVE TREND CURVE"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "thinking_tilt"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={192}
-        />
-        {chartCard}
-      </div>
+      <>
+        {chartSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "LIVE TREND CURVE"}
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "thinking_tilt"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={192}
+          />
+          {chartCard}
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
-        <div style={{ flex: "0 0 38%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
-          <div>
-            <KickerBadge text={scene.chapter_label || "LIVE TREND CURVE"} palette={palette} />
-            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 54, lineHeight: 1.05, letterSpacing: "-0.02em", color: palette.textPrimary }}>
-              {osd.headline}
-            </div>
-            {osd.subtitle && (
-              <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.36, color: palette.textSecondary }}>
-                {osd.subtitle}
+    <>
+      {chartSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
+          <div style={{ flex: "0 0 38%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
+            <div>
+              <KickerBadge text={scene.chapter_label || "LIVE TREND CURVE"} palette={palette} />
+              <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 54, lineHeight: 1.05, letterSpacing: "-0.02em", color: palette.textPrimary }}>
+                {osd.headline}
               </div>
-            )}
+              {osd.subtitle && (
+                <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.36, color: palette.textSecondary }}>
+                  {osd.subtitle}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 12 }}>
+              <SamRig pose={scene.sam_pose || "thinking_tilt"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 12 }}>
-            <SamRig pose={scene.sam_pose || "thinking_tilt"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
-          </div>
+          {chartCard}
         </div>
-        {chartCard}
       </div>
-    </div>
+    </>
   );
 };
 
@@ -1025,6 +1090,7 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -1127,44 +1193,63 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const winnerIdx = Math.max(
+    0,
+    items.findIndex((it) => it.highlight)
+  );
+  const barSfxLayer = sfxFiles ? (
+    <>
+      {items.map((_, idx) => (
+        <SfxTrigger key={`bar-sfx-${idx}`} from={6 + idx * 8} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
+      ))}
+      <SfxTrigger from={20 + winnerIdx * 8} cue="ding" sfxFiles={sfxFiles} volume={0.12} durationInFrames={18} />
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "LEADERBOARD RACE"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "pointing_at_graph"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={190}
-        />
-        {barsCard}
-      </div>
+      <>
+        {barSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "LEADERBOARD RACE"}
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "pointing_at_graph"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={190}
+          />
+          {barsCard}
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
-        <div style={{ flex: "0 0 36%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
-          <div>
-            <KickerBadge text={scene.chapter_label || "LEADERBOARD RACE"} palette={palette} />
-            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 54, lineHeight: 1.05, color: palette.textPrimary }}>
-              {osd.headline}
-            </div>
-            {osd.subtitle && (
-              <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.36, color: palette.textSecondary }}>
-                {osd.subtitle}
+    <>
+      {barSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", gap: 44, height: "100%" }}>
+          <div style={{ flex: "0 0 36%", display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
+            <div>
+              <KickerBadge text={scene.chapter_label || "LEADERBOARD RACE"} palette={palette} />
+              <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 54, lineHeight: 1.05, color: palette.textPrimary }}>
+                {osd.headline}
               </div>
-            )}
+              {osd.subtitle && (
+                <div style={{ marginTop: 14, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.36, color: palette.textSecondary }}>
+                  {osd.subtitle}
+                </div>
+              )}
+            </div>
+            <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
           </div>
-          <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
+          {barsCard}
         </div>
-        {barsCard}
       </div>
-    </div>
+    </>
   );
 };
 
@@ -1175,6 +1260,7 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -1303,37 +1389,58 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const deckSfxLayer = sfxFiles ? (
+    <>
+      {cards.map((card, idx) => (
+        <SfxTrigger
+          key={`deck-sfx-${idx}`}
+          from={6 + idx * 9}
+          cue={card.highlight ? "coin_chime" : "pop"}
+          sfxFiles={sfxFiles}
+          volume={card.highlight ? 0.12 : 0.10}
+          durationInFrames={16}
+        />
+      ))}
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "3D CARD DECK"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "pointing_at_graph"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={186}
-        />
-        {deckBody}
-      </div>
+      <>
+        {deckSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "3D CARD DECK"}
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "pointing_at_graph"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={186}
+          />
+          {deckBody}
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 28 }}>
-        <div>
-          <KickerBadge text={scene.chapter_label || "3D CARD DECK"} palette={palette} />
-          <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 56, lineHeight: 1.05, color: palette.textPrimary }}>
-            {osd.headline}
+    <>
+      {deckSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 28 }}>
+          <div>
+            <KickerBadge text={scene.chapter_label || "3D CARD DECK"} palette={palette} />
+            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 56, lineHeight: 1.05, color: palette.textPrimary }}>
+              {osd.headline}
+            </div>
           </div>
+          <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={215} note={osd.sam_note} flipX />
         </div>
-        <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={215} note={osd.sam_note} flipX />
+        {deckBody}
       </div>
-      {deckBody}
-    </div>
+    </>
   );
 };
 
@@ -1344,6 +1451,7 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -1475,48 +1583,71 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
+  const propCue =
+    propFocus === "spinning_coin"
+      ? "coin_chime"
+      : propFocus === "ticking_clock"
+      ? "data_tick"
+      : "stamp_thud";
+  const propTriggerFrame =
+    propFocus === "gavel" ? 16 : isVertical ? 14 : 24;
+  const propSfxLayer = sfxFiles ? (
+    <>
+      <SfxTrigger from={propTriggerFrame} cue={propCue} sfxFiles={sfxFiles} volume={propCue === "stamp_thud" ? 0.20 : 0.13} durationInFrames={20} />
+      {(osd.items || []).slice(0, 3).map((_, idx) => (
+        <SfxTrigger key={`boost-sfx-${idx}`} from={8 + idx * 8} cue="pop" sfxFiles={sfxFiles} volume={0.09} durationInFrames={10} />
+      ))}
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
-        <VerticalHeroHeader
-          kicker={scene.chapter_label || "KEY BOOSTERS"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "celebrating"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={184}
-        />
-        {propTheater}
-        {boosterList}
-      </div>
+      <>
+        {propSfxLayer}
+        <div style={STAGE_9X16}>
+          <VerticalHeroHeader
+            kicker={scene.chapter_label || "KEY BOOSTERS"}
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "celebrating"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={184}
+          />
+          {propTheater}
+          {boosterList}
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
-      <div style={{ display: "flex", alignItems: "center", gap: 46, height: "100%" }}>
-        {propTheater}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
-          <div>
-            <KickerBadge text={scene.chapter_label || "KEY BOOSTERS"} palette={palette} />
-            <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 52, lineHeight: 1.06, color: palette.textPrimary }}>
-              {osd.headline}
-            </div>
-            {osd.subtitle && (
-              <div style={{ marginTop: 12, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.35, color: palette.textSecondary }}>
-                {osd.subtitle}
+    <>
+      {propSfxLayer}
+      <div style={STAGE_16X9}>
+        <div style={{ display: "flex", alignItems: "center", gap: 46, height: "100%" }}>
+          {propTheater}
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", height: 760 }}>
+            <div>
+              <KickerBadge text={scene.chapter_label || "KEY BOOSTERS"} palette={palette} />
+              <div style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 52, lineHeight: 1.06, color: palette.textPrimary }}>
+                {osd.headline}
               </div>
-            )}
-            <div style={{ marginTop: 24 }}>{boosterList}</div>
-          </div>
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <SamRig pose={scene.sam_pose || "celebrating"} isSpeaking={isSpeaking} palette={palette} height={240} note={osd.sam_note} flipX />
+              {osd.subtitle && (
+                <div style={{ marginTop: 12, fontFamily: STYLE_GUIDE.fontBody, fontWeight: 500, fontSize: 23, lineHeight: 1.35, color: palette.textSecondary }}>
+                  {osd.subtitle}
+                </div>
+              )}
+              <div style={{ marginTop: 24 }}>{boosterList}</div>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <SamRig pose={scene.sam_pose || "celebrating"} isSpeaking={isSpeaking} palette={palette} height={240} note={osd.sam_note} flipX />
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -1527,6 +1658,7 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
   scene,
   palette,
   isSpeaking,
+  sfxFiles,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -1540,9 +1672,27 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
     config: { damping: 18, stiffness: isVertical ? 65 : 50, mass: 1.0 },
   });
 
+  const timelineSfxLayer = sfxFiles ? (
+    <>
+      <SfxTrigger from={6} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
+      {nodes.map((node, idx) => (
+        <SfxTrigger
+          key={`tl-sfx-${idx}`}
+          from={(isVertical ? 10 : 12) + idx * (isVertical ? 10 : 14)}
+          cue={node.highlight ? "ding" : "pop"}
+          sfxFiles={sfxFiles}
+          volume={node.highlight ? 0.12 : 0.09}
+          durationInFrames={14}
+        />
+      ))}
+    </>
+  ) : null;
+
   if (isVertical) {
     return (
-      <div style={STAGE_9X16}>
+      <>
+        {timelineSfxLayer}
+        <div style={STAGE_9X16}>
         <VerticalHeroHeader
           kicker={scene.chapter_label || "TIMELINE"}
           headline={osd.headline}
@@ -1644,12 +1794,15 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
             );
           })}
         </div>
-      </div>
+        </div>
+      </>
     );
   }
 
   return (
-    <div style={STAGE_16X9}>
+    <>
+      {timelineSfxLayer}
+      <div style={STAGE_16X9}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 22 }}>
         <div>
           <KickerBadge text={scene.chapter_label || "STEP-BY-STEP TIMELINE"} palette={palette} />
@@ -1752,5 +1905,6 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
         </div>
       </div>
     </div>
+    </>
   );
 };

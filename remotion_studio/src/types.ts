@@ -140,6 +140,7 @@ export interface OzUnpackedProps extends Record<string, unknown> {
   category?: BrandCategory | string;
   wordTimings: WordTiming[];
   bgmFile?: string;
+  bgmPreDucked?: boolean;
   whooshFile: string;
   popFile: string;
   sfxFiles?: SfxFileMap;

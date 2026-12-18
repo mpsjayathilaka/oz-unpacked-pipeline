@@ -263,21 +263,58 @@ def _write_mono_wav(path: Path, samples: List[float], sample_rate: int = 44100) 
         wf.writeframes(pcm)
 
 
-def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
+CANONICAL_SFX_NAMES = (
+    "whoosh",
+    "pop",
+    "coin_chime",
+    "stamp_thud",
+    "data_tick",
+    "ding",
+)
+
+
+def build_sfx_file_map(sfx_dir: Path) -> Dict[str, str]:
     """
-    Synthesize all 5 subtle, clean royalty-free broadcast SFX WAVs (`whoosh`, `pop`,
-    `chime`, `stamp`, `ding`) using pure Python math (deterministic, tiny, works
-    identically on Windows & Linux). Returns `(whoosh_path, pop_path)` for legacy callers.
+    Build a Remotion `sfxFiles` map pointing strictly to SFX WAVs that actually exist
+    on disk (gracefully omitting missing files so Remotion skips them without errors).
+    Includes backward-compatible aliases `chime` -> `coin_chime` and `stamp` -> `stamp_thud`.
     """
-    sample_rate = 44100
+    sfx_map: Dict[str, str] = {}
+    for name in CANONICAL_SFX_NAMES:
+        if (sfx_dir / f"{name}.wav").is_file():
+            sfx_map[name] = f"sfx/{name}.wav"
+
+    # Aliases for storyboard JSON cues ("chime" / "stamp")
+    if "coin_chime" in sfx_map:
+        sfx_map["chime"] = sfx_map["coin_chime"]
+    elif (sfx_dir / "chime.wav").is_file():
+        sfx_map["chime"] = "sfx/chime.wav"
+
+    if "stamp_thud" in sfx_map:
+        sfx_map["stamp"] = sfx_map["stamp_thud"]
+    elif (sfx_dir / "stamp.wav").is_file():
+        sfx_map["stamp"] = "sfx/stamp.wav"
+
+    return sfx_map
+
+
+def ensure_sfx_files(sfx_dir: Path, overwrite: bool = False) -> Tuple[Path, Path]:
+    """
+    Synthesize all 6 lightweight royalty-free procedural broadcast SFX WAVs
+    (`whoosh.wav`, `pop.wav`, `coin_chime.wav`, `stamp_thud.wav`, `data_tick.wav`, `ding.wav`)
+    using pure Python `wave`/`math` (22.05 kHz mono 16-bit PCM, ~75 KB total, deterministic
+    across Windows & Linux). Returns `(whoosh_path, pop_path)` for legacy callers.
+    """
+    sample_rate = 22050
     whoosh_path = sfx_dir / "whoosh.wav"
     pop_path = sfx_dir / "pop.wav"
-    chime_path = sfx_dir / "chime.wav"
-    stamp_path = sfx_dir / "stamp.wav"
+    coin_chime_path = sfx_dir / "coin_chime.wav"
+    stamp_thud_path = sfx_dir / "stamp_thud.wav"
+    data_tick_path = sfx_dir / "data_tick.wav"
     ding_path = sfx_dir / "ding.wav"
 
-    if not whoosh_path.exists():
-        dur = 0.42
+    if overwrite or not whoosh_path.exists():
+        dur = 0.38
         n_samples = int(sample_rate * dur)
         rng = random.Random(42)
         samples: List[float] = []
@@ -287,44 +324,55 @@ def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
             t = i / sample_rate
             u = i / max(1, n_samples - 1)
             env = math.sin(math.pi * u) ** 1.7
-            alpha = 0.03 + 0.16 * math.sin(math.pi * u)
+            alpha = 0.04 + 0.20 * math.sin(math.pi * u)
             white = rng.uniform(-1.0, 1.0)
             lp = lp + alpha * (white - lp)
             lp2 = lp2 + alpha * (lp - lp2)
-            freq = 150.0 + 220.0 * math.sin(math.pi * u)
+            freq = 155.0 + 230.0 * math.sin(math.pi * u)
             tone = 0.18 * math.sin(2.0 * math.pi * freq * t)
             samples.append((lp2 * 1.65 + tone) * env * 0.72)
         _write_mono_wav(whoosh_path, samples, sample_rate)
 
-    if not pop_path.exists():
-        dur = 0.12
+    if overwrite or not pop_path.exists():
+        dur = 0.11
         n_samples = int(sample_rate * dur)
         samples = []
         phase = 0.0
         for i in range(n_samples):
             u = i / max(1, n_samples - 1)
-            freq = 460.0 + 520.0 * (u**0.65)
+            freq = 440.0 + 560.0 * (u**0.62)
             phase += 2.0 * math.pi * freq / sample_rate
-            env = math.sin(min(1.0, u * 10.0) * math.pi * 0.5) * math.exp(-u * 6.5)
-            samples.append(math.sin(phase) * env * 0.65)
+            env = math.sin(min(1.0, u * 10.0) * math.pi * 0.5) * math.exp(-u * 6.8)
+            samples.append(math.sin(phase) * env * 0.68)
         _write_mono_wav(pop_path, samples, sample_rate)
 
-    if not chime_path.exists():
-        dur = 0.48
+    if overwrite or not coin_chime_path.exists():
+        dur = 0.44
         n_samples = int(sample_rate * dur)
         samples = []
         for i in range(n_samples):
             t = i / sample_rate
             u = i / max(1, n_samples - 1)
-            # Warm broadcast two-note chime (E5 -> B5)
-            n1 = math.sin(2.0 * math.pi * 659.25 * t) * math.exp(-t * 8.5)
-            t2 = max(0.0, t - 0.09)
-            n2 = (math.sin(2.0 * math.pi * 987.77 * t2) * math.exp(-t2 * 7.5)) if t >= 0.09 else 0.0
-            atk = min(1.0, t / 0.012)
-            samples.append((0.42 * n1 + 0.45 * n2) * atk * (1.0 - 0.15 * u))
-        _write_mono_wav(chime_path, samples, sample_rate)
+            # Crisp metallic two-note coin chime (B5 -> E6 + soft shimmer harmonic)
+            n1 = (
+                math.sin(2.0 * math.pi * 987.77 * t)
+                + 0.32 * math.sin(2.0 * math.pi * 1975.53 * t)
+            ) * math.exp(-t * 10.0)
+            t2 = max(0.0, t - 0.075)
+            n2 = (
+                (
+                    math.sin(2.0 * math.pi * 1318.51 * t2)
+                    + 0.35 * math.sin(2.0 * math.pi * 2637.02 * t2)
+                )
+                * math.exp(-t2 * 7.8)
+                if t >= 0.075
+                else 0.0
+            )
+            atk = min(1.0, t / 0.008)
+            samples.append((0.36 * n1 + 0.44 * n2) * atk * (1.0 - 0.12 * u))
+        _write_mono_wav(coin_chime_path, samples, sample_rate)
 
-    if not stamp_path.exists():
+    if overwrite or not stamp_thud_path.exists():
         dur = 0.24
         n_samples = int(sample_rate * dur)
         rng = random.Random(99)
@@ -333,21 +381,36 @@ def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
         for i in range(n_samples):
             t = i / sample_rate
             u = i / max(1, n_samples - 1)
-            # Punchy editorial ink stamp thump (pitch-dropping low sub + brief paper slap)
-            freq = 145.0 * math.exp(-u * 5.2) + 46.0
+            # Punchy editorial ink stamp thump (pitch-dropping sub + paper slap)
+            freq = 150.0 * math.exp(-u * 5.4) + 46.0
             phase += 2.0 * math.pi * freq / sample_rate
-            thump = math.sin(phase) * math.exp(-u * 9.0)
-            slap = rng.uniform(-1.0, 1.0) * math.exp(-u * 38.0) * 0.35
-            samples.append((thump * 0.78 + slap) * min(1.0, t / 0.004))
-        _write_mono_wav(stamp_path, samples, sample_rate)
+            thump = math.sin(phase) * math.exp(-u * 8.8)
+            slap = rng.uniform(-1.0, 1.0) * math.exp(-u * 40.0) * 0.38
+            samples.append((thump * 0.80 + slap) * min(1.0, t / 0.004))
+        _write_mono_wav(stamp_thud_path, samples, sample_rate)
 
-    if not ding_path.exists():
-        dur = 0.38
+    if overwrite or not data_tick_path.exists():
+        dur = 0.045
+        n_samples = int(sample_rate * dur)
+        rng = random.Random(137)
+        samples = []
+        for i in range(n_samples):
+            t = i / sample_rate
+            # Ultra-crisp precision mechanical data ticker click (1.9 kHz + tiny transient)
+            click = math.sin(2.0 * math.pi * 1950.0 * t) * math.exp(-t * 110.0)
+            body = 0.45 * math.sin(2.0 * math.pi * 920.0 * t) * math.exp(-t * 85.0)
+            snap = rng.uniform(-1.0, 1.0) * math.exp(-t * 240.0) * 0.25
+            atk = min(1.0, t / 0.002)
+            samples.append((click + body + snap) * atk * 0.58)
+        _write_mono_wav(data_tick_path, samples, sample_rate)
+
+    if overwrite or not ding_path.exists():
+        dur = 0.36
         n_samples = int(sample_rate * dur)
         samples = []
         for i in range(n_samples):
             t = i / sample_rate
-            # Crisp bright bell highlight (A5 + soft harmonic)
+            # Crisp bright broadcast bell highlight (A5 + soft octave harmonic)
             fund = math.sin(2.0 * math.pi * 880.0 * t) * math.exp(-t * 9.5)
             over = 0.28 * math.sin(2.0 * math.pi * 1760.0 * t) * math.exp(-t * 14.0)
             samples.append((fund + over) * min(1.0, t / 0.006) * 0.62)
@@ -466,6 +529,136 @@ def synthesize_ambient_bgm(bgm_path: Path, duration_sec: float) -> Path:
 
     logger.info("Synthesized ambient news BGM bed at %s (%.1fs).", bgm_path, dur)
     return bgm_path
+
+
+def duck_bgm_against_voiceover(
+    bgm_path: Path,
+    output_path: Optional[Path] = None,
+    *,
+    voice_path: Optional[Path] = None,
+    scene_audio_tracks: Optional[List[Tuple[Path, float]]] = None,
+    enabled: Optional[bool] = None,
+    threshold: float = 0.02,
+    ratio: float = 6.5,
+    attack_ms: float = 25.0,
+    release_ms: float = 340.0,
+) -> Tuple[Path, bool]:
+    """
+    Auto-duck background music smoothly whenever `edge-tts` voiceover speaks using
+    FFmpeg `sidechaincompress`, leaving every narration audio file 100% untouched.
+
+    Accepts either:
+    - `voice_path`: a single full-track voiceover MP3/WAV, OR
+    - `scene_audio_tracks`: list of `(audio_file_path, start_offset_sec)` pairs aligned
+      to TransitionSeries scene starts (works for both 9:16 Reels and 16:9 Long-Form).
+
+    Controlled optionally by env var `ENABLE_BGM_AUTO_DUCK` (default `"true"`).
+    Returns `(resolved_bgm_path, was_pre_ducked)`. If disabled or unavailable,
+    returns `(bgm_path, False)` so Remotion falls back to live envelope ducking.
+    """
+    if enabled is None:
+        enabled = os.getenv("ENABLE_BGM_AUTO_DUCK", "true").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        )
+    if not enabled or not bgm_path.is_file():
+        return bgm_path, False
+
+    valid_tracks: List[Tuple[Path, float]] = []
+    if scene_audio_tracks:
+        for track_path, offset_sec in scene_audio_tracks:
+            p = Path(track_path)
+            if p.is_file() and p.stat().st_size > 0:
+                valid_tracks.append((p, max(0.0, float(offset_sec))))
+    elif voice_path and Path(voice_path).is_file() and Path(voice_path).stat().st_size > 0:
+        valid_tracks.append((Path(voice_path), 0.0))
+
+    if not valid_tracks:
+        return bgm_path, False
+
+    dest = output_path or bgm_path
+    tmp_out = dest.with_suffix(".ducked.tmp.wav")
+
+    try:
+        cmd: List[str] = [_find_binary("ffmpeg"), "-y", "-i", str(bgm_path)]
+        for track_path, _ in valid_tracks:
+            cmd.extend(["-i", str(track_path)])
+
+        filter_parts: List[str] = ["[0:a]aformat=sample_rates=44100:channel_layouts=stereo[bgm]"]
+
+        if len(valid_tracks) == 1 and valid_tracks[0][1] <= 0.01:
+            filter_parts.append(
+                "[1:a]aformat=sample_rates=44100:channel_layouts=stereo[vokey]"
+            )
+        else:
+            delayed_labels: List[str] = []
+            for idx, (_, offset_sec) in enumerate(valid_tracks, start=1):
+                delay_ms = max(0, int(round(offset_sec * 1000.0)))
+                lbl = f"v{idx}"
+                if delay_ms > 0:
+                    filter_parts.append(
+                        f"[{idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                        f"adelay={delay_ms}|{delay_ms}[{lbl}]"
+                    )
+                else:
+                    filter_parts.append(
+                        f"[{idx}:a]aformat=sample_rates=44100:channel_layouts=stereo[{lbl}]"
+                    )
+                delayed_labels.append(f"[{lbl}]")
+
+            if len(delayed_labels) == 1:
+                filter_parts.append(f"{delayed_labels[0]}acopy[vokey]")
+            else:
+                filter_parts.append(
+                    f"{''.join(delayed_labels)}amix=inputs={len(delayed_labels)}"
+                    ":duration=longest:dropout_transition=0:normalize=0[vokey]"
+                )
+
+        # Sidechain compressor ducks ONLY [bgm] cleanly whenever narration energy rises
+        filter_parts.append(
+            f"[bgm][vokey]sidechaincompress="
+            f"threshold={threshold:.4f}:ratio={ratio:.2f}:"
+            f"attack={attack_ms:.1f}:release={release_ms:.1f}:"
+            f"knee=3.0:makeup=1.0:level_sc=1.2[ducked]"
+        )
+
+        cmd.extend(
+            [
+                "-filter_complex",
+                ";".join(filter_parts),
+                "-map",
+                "[ducked]",
+                "-ac",
+                "2",
+                "-ar",
+                "44100",
+                str(tmp_out),
+            ]
+        )
+
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+            tmp_out.replace(dest)
+            logger.info(
+                "Auto-ducked BGM via FFmpeg sidechaincompress (%d voice track(s)) -> %s.",
+                len(valid_tracks),
+                dest,
+            )
+            return dest, True
+
+        logger.warning(
+            "FFmpeg sidechaincompress BGM auto-ducking failed (%s); falling back to live Remotion ducking.",
+            (proc.stderr or "")[-300:],
+        )
+    except Exception as exc:
+        logger.warning("BGM auto-ducking skipped (%s); falling back to live Remotion ducking.", exc)
+    finally:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+
+    return bgm_path, False
 
 
 def _resolve_remotion_cmd(remotion_dir: Path) -> List[str]:
@@ -741,9 +934,32 @@ def render_video_remotion(
     else:
         resolved_visual_mode = VISUAL_MODE_EDITORIAL
 
-    # Ensure all 5 SFX WAVs (whoosh, pop, chime, stamp, ding) + ambient BGM bed exist
+    # Ensure all 6 procedural SFX WAVs (whoosh, pop, coin_chime, stamp_thud, data_tick, ding) + BGM
     ensure_sfx_files(sfx_dir)
-    synthesize_ambient_bgm(sfx_dir / "bgm.wav", duration_sec=min(audio_duration + 2.5, 58.0))
+    sfx_map = build_sfx_file_map(sfx_dir)
+
+    bgm_path = sfx_dir / "bgm.wav"
+    synthesize_ambient_bgm(bgm_path, duration_sec=min(audio_duration + 2.5, 58.0))
+
+    # Build aligned voiceover key tracks and auto-duck BGM cleanly via FFmpeg sidechaincompress
+    scene_audio_tracks: List[Tuple[Path, float]] = []
+    if storyboard_scenes:
+        cursor_frames = 0
+        for idx, sc in enumerate(storyboard_scenes):
+            rel_audio = str(sc.get("audioFile") or "").strip()
+            if rel_audio:
+                scene_audio_tracks.append((public_dir / rel_audio, cursor_frames / STORYBOARD_FPS))
+            sc_frames = max(
+                75,
+                int(sc.get("durationInFrames") or math.ceil(float(sc.get("duration_sec") or 6) * STORYBOARD_FPS)),
+            )
+            cursor_frames += sc_frames - (STORYBOARD_TRANSITION_FRAMES if idx < len(storyboard_scenes) - 1 else 0)
+
+    _, bgm_pre_ducked = duck_bgm_against_voiceover(
+        bgm_path=bgm_path,
+        voice_path=(media_dir / "voiceover.mp3") if staged_audio_rel else None,
+        scene_audio_tracks=scene_audio_tracks or None,
+    )
 
     category = str(script_payload.get("category") or "AUSTRALIA").upper()
     props = {
@@ -767,16 +983,11 @@ def render_video_remotion(
         "cameraMotion": camera_motion,
         "category": category,
         "wordTimings": word_timings,
-        "bgmFile": "sfx/bgm.wav",
-        "whooshFile": "sfx/whoosh.wav",
-        "popFile": "sfx/pop.wav",
-        "sfxFiles": {
-            "whoosh": "sfx/whoosh.wav",
-            "pop": "sfx/pop.wav",
-            "chime": "sfx/chime.wav",
-            "stamp": "sfx/stamp.wav",
-            "ding": "sfx/ding.wav",
-        },
+        "bgmFile": "sfx/bgm.wav" if bgm_path.is_file() else "",
+        "bgmPreDucked": bgm_pre_ducked,
+        "whooshFile": sfx_map.get("whoosh", ""),
+        "popFile": sfx_map.get("pop", ""),
+        "sfxFiles": sfx_map,
         "dateLabel": article.get("date_str") or datetime.now(timezone.utc).strftime("%d %b %Y").upper(),
     }
 
