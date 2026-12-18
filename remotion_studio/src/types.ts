@@ -1,3 +1,5 @@
+import type { SfxFileMap, StoryboardScene } from "./storyboard/types";
+
 export type VisualType =
   | "stat_counter"
   | "trend_chart"
@@ -121,6 +123,7 @@ export interface GeneratedPayload {
 export interface OzUnpackedProps extends Record<string, unknown> {
   article: ArticleInfo;
   generated: GeneratedPayload;
+  storyboardScenes?: StoryboardScene[];
   audioDuration: number;
   audioFile: string;
   newsPhotoFile?: string;
@@ -133,6 +136,7 @@ export interface OzUnpackedProps extends Record<string, unknown> {
   bgmFile?: string;
   whooshFile: string;
   popFile: string;
+  sfxFiles?: SfxFileMap;
   dateLabel: string;
 }
 

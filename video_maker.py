@@ -259,12 +259,16 @@ def _write_mono_wav(path: Path, samples: List[float], sample_rate: int = 44100) 
 
 def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
     """
-    Synthesize subtle, clean royalty-free broadcast transition whoosh & UI pop WAVs
-    using pure Python math (deterministic, tiny, works identically on Windows & Linux).
+    Synthesize all 5 subtle, clean royalty-free broadcast SFX WAVs (`whoosh`, `pop`,
+    `chime`, `stamp`, `ding`) using pure Python math (deterministic, tiny, works
+    identically on Windows & Linux). Returns `(whoosh_path, pop_path)` for legacy callers.
     """
     sample_rate = 44100
     whoosh_path = sfx_dir / "whoosh.wav"
     pop_path = sfx_dir / "pop.wav"
+    chime_path = sfx_dir / "chime.wav"
+    stamp_path = sfx_dir / "stamp.wav"
+    ding_path = sfx_dir / "ding.wav"
 
     if not whoosh_path.exists():
         dur = 0.42
@@ -276,14 +280,11 @@ def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
         for i in range(n_samples):
             t = i / sample_rate
             u = i / max(1, n_samples - 1)
-            # Smooth bell swell envelope
             env = math.sin(math.pi * u) ** 1.7
-            # Dynamic low-pass cutoff swells in the middle for an airy broadcast whoosh
             alpha = 0.03 + 0.16 * math.sin(math.pi * u)
             white = rng.uniform(-1.0, 1.0)
             lp = lp + alpha * (white - lp)
             lp2 = lp2 + alpha * (lp - lp2)
-            # Subtle tonal sweep underneath
             freq = 150.0 + 220.0 * math.sin(math.pi * u)
             tone = 0.18 * math.sin(2.0 * math.pi * freq * t)
             samples.append((lp2 * 1.65 + tone) * env * 0.72)
@@ -296,12 +297,55 @@ def ensure_sfx_files(sfx_dir: Path) -> Tuple[Path, Path]:
         phase = 0.0
         for i in range(n_samples):
             u = i / max(1, n_samples - 1)
-            # Crisp rising pitch blip with fast exponential decay
             freq = 460.0 + 520.0 * (u**0.65)
             phase += 2.0 * math.pi * freq / sample_rate
             env = math.sin(min(1.0, u * 10.0) * math.pi * 0.5) * math.exp(-u * 6.5)
             samples.append(math.sin(phase) * env * 0.65)
         _write_mono_wav(pop_path, samples, sample_rate)
+
+    if not chime_path.exists():
+        dur = 0.48
+        n_samples = int(sample_rate * dur)
+        samples = []
+        for i in range(n_samples):
+            t = i / sample_rate
+            u = i / max(1, n_samples - 1)
+            # Warm broadcast two-note chime (E5 -> B5)
+            n1 = math.sin(2.0 * math.pi * 659.25 * t) * math.exp(-t * 8.5)
+            t2 = max(0.0, t - 0.09)
+            n2 = (math.sin(2.0 * math.pi * 987.77 * t2) * math.exp(-t2 * 7.5)) if t >= 0.09 else 0.0
+            atk = min(1.0, t / 0.012)
+            samples.append((0.42 * n1 + 0.45 * n2) * atk * (1.0 - 0.15 * u))
+        _write_mono_wav(chime_path, samples, sample_rate)
+
+    if not stamp_path.exists():
+        dur = 0.24
+        n_samples = int(sample_rate * dur)
+        rng = random.Random(99)
+        samples = []
+        phase = 0.0
+        for i in range(n_samples):
+            t = i / sample_rate
+            u = i / max(1, n_samples - 1)
+            # Punchy editorial ink stamp thump (pitch-dropping low sub + brief paper slap)
+            freq = 145.0 * math.exp(-u * 5.2) + 46.0
+            phase += 2.0 * math.pi * freq / sample_rate
+            thump = math.sin(phase) * math.exp(-u * 9.0)
+            slap = rng.uniform(-1.0, 1.0) * math.exp(-u * 38.0) * 0.35
+            samples.append((thump * 0.78 + slap) * min(1.0, t / 0.004))
+        _write_mono_wav(stamp_path, samples, sample_rate)
+
+    if not ding_path.exists():
+        dur = 0.38
+        n_samples = int(sample_rate * dur)
+        samples = []
+        for i in range(n_samples):
+            t = i / sample_rate
+            # Crisp bright bell highlight (A5 + soft harmonic)
+            fund = math.sin(2.0 * math.pi * 880.0 * t) * math.exp(-t * 9.5)
+            over = 0.28 * math.sin(2.0 * math.pi * 1760.0 * t) * math.exp(-t * 14.0)
+            samples.append((fund + over) * min(1.0, t / 0.006) * 0.62)
+        _write_mono_wav(ding_path, samples, sample_rate)
 
     return whoosh_path, pop_path
 
@@ -495,10 +539,144 @@ def render_still_remotion(
     return output_resolved
 
 
+STORYBOARD_FPS = 30
+STORYBOARD_TRANSITION_FRAMES = 8
+MAX_STORYBOARD_TOTAL_SEC = 57.2  # Hard cap <= 58.0s
+
+
+def _speed_up_mp3_in_place(mp3_path: Path, speed_factor: float) -> float:
+    tmp_fast = mp3_path.with_suffix(".fast.mp3")
+    cmd = [
+        _find_binary("ffmpeg"),
+        "-y",
+        "-i",
+        str(mp3_path),
+        "-filter:a",
+        f"atempo={speed_factor:.4f}",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        str(tmp_fast),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode == 0 and tmp_fast.is_file() and tmp_fast.stat().st_size > 0:
+        tmp_fast.replace(mp3_path)
+    elif tmp_fast.exists():
+        tmp_fast.unlink(missing_ok=True)
+    return get_audio_duration(mp3_path)
+
+
+def synthesize_storyboard_audio(
+    scenes: List[Dict[str, Any]],
+    stage_dir: Path,
+    word_timings_path: Optional[str] = "word_timings.json",
+) -> Tuple[List[Dict[str, Any]], float, List[Dict[str, Any]]]:
+    """
+    Synthesize per-scene Australian English voiceovers + exact WordBoundary timings for
+    each storyboard scene so every visual scene transition, SFX hit, and subtitle stays
+    100% frame-synced while strictly respecting the <58s hard duration cap.
+    """
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    built_scenes: List[Dict[str, Any]] = []
+
+    for idx, scene in enumerate(scenes):
+        mp3_name = f"sb_scene_{idx}.mp3"
+        mp3_path = stage_dir / mp3_name
+        vo_text = str(scene.get("voiceover_text") or "").strip()
+        if not vo_text:
+            vo_text = str((scene.get("on_screen_data") or {}).get("headline") or "Australia update.")
+
+        _, dur_sec, wt = generate_voiceover(
+            script_text=vo_text,
+            output_mp3=str(mp3_path),
+            word_timings_path=None,
+        )
+        is_outro = str(scene.get("visual_module") or "") == "StampOutro" or idx == len(scenes) - 1
+        tail_pad = 0.85 if is_outro else 0.30
+        built_scenes.append(
+            {
+                **scene,
+                "audioFile": f"media/{mp3_name}",
+                "_local_mp3": str(mp3_path),
+                "durationSec": round(dur_sec, 3),
+                "_tail_pad": tail_pad,
+                "wordTimings": wt,
+            }
+        )
+
+    overlap_total = max(0, len(built_scenes) - 1) * (STORYBOARD_TRANSITION_FRAMES / STORYBOARD_FPS)
+    raw_total = sum(s["durationSec"] + s["_tail_pad"] for s in built_scenes) - overlap_total
+
+    # Hard cap guard: keep complete storyboard Reel strictly <= 58s
+    if raw_total > MAX_STORYBOARD_TOTAL_SEC:
+        factor = min(1.22, raw_total / MAX_STORYBOARD_TOTAL_SEC)
+        logger.info(
+            "Storyboard duration %.2fs exceeds %.1fs cap; applying %.2fx tempo polish.",
+            raw_total,
+            MAX_STORYBOARD_TOTAL_SEC,
+            factor,
+        )
+        for s in built_scenes:
+            new_dur = _speed_up_mp3_in_place(Path(s["_local_mp3"]), factor)
+            s["durationSec"] = round(new_dur, 3)
+            for w in s["wordTimings"]:
+                w["start"] = round(float(w["start"]) / factor, 3)
+                w["end"] = round(float(w["end"]) / factor, 3)
+
+    final_scenes: List[Dict[str, Any]] = []
+    all_word_timings: List[Dict[str, Any]] = []
+    running_offset_sec = 0.0
+
+    for idx, s in enumerate(built_scenes):
+        scene_total_sec = round(s["durationSec"] + s["_tail_pad"], 3)
+        dur_frames = max(75, math.ceil(scene_total_sec * STORYBOARD_FPS))
+        for w in s["wordTimings"]:
+            all_word_timings.append(
+                {
+                    "text": w["text"],
+                    "start": round(running_offset_sec + float(w["start"]), 3),
+                    "end": round(running_offset_sec + float(w["end"]), 3),
+                }
+            )
+
+        clean_scene = {k: v for k, v in s.items() if not k.startswith("_")}
+        clean_scene["durationInFrames"] = dur_frames
+        clean_scene["duration_sec"] = round(dur_frames / STORYBOARD_FPS, 2)
+        final_scenes.append(clean_scene)
+
+        overlap_sec = STORYBOARD_TRANSITION_FRAMES / STORYBOARD_FPS if idx < len(built_scenes) - 1 else 0.0
+        running_offset_sec += max(0.0, (dur_frames / STORYBOARD_FPS) - overlap_sec)
+
+    total_sec = round(running_offset_sec, 3)
+    if word_timings_path:
+        wt_path = Path(word_timings_path)
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
+        wt_path.write_text(
+            json.dumps(
+                {
+                    "audio_duration": total_sec,
+                    "scene_count": len(final_scenes),
+                    "words": all_word_timings,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    logger.info(
+        "Synthesized %d storyboard scenes totaling %.2fs (%d word timings).",
+        len(final_scenes),
+        total_sec,
+        len(all_word_timings),
+    )
+    return final_scenes, total_sec, all_word_timings
+
+
 def render_video_remotion(
     article: Dict[str, Any],
     script_payload: Dict[str, Any],
-    audio_path: Path,
+    audio_path: Optional[Path],
     audio_duration: float,
     word_timings: List[Dict[str, Any]],
     output_mp4: Path,
@@ -509,10 +687,11 @@ def render_video_remotion(
     broll_file: str = "",
     broll_tier: int = 3,
     news_photo_local_path: Optional[Path] = None,
+    storyboard_scenes: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Path, Path]:
     """
-    Stage voiceover.mp3, news_photo.jpg, optional broll.mp4, synthesized BGM/SFX, and
-    props JSON into remotion_studio/public/ and render the animated 1080x1920 H.264 MP4.
+    Stage voiceover/scene audio, news_photo.jpg, optional broll.mp4, synthesized BGM/5 SFX,
+    and props JSON into remotion_studio/public/ and render the animated 1080x1920 H.264 MP4.
     Returns `(output_mp4_path, props_file_path)`.
     """
     if not (remotion_dir / "package.json").is_file():
@@ -526,11 +705,13 @@ def render_video_remotion(
     media_dir.mkdir(parents=True, exist_ok=True)
     sfx_dir.mkdir(parents=True, exist_ok=True)
 
-    # Stage voiceover.mp3 inside public/media so Remotion's staticFile() can serve it
-    staged_audio = media_dir / "voiceover.mp3"
-    shutil.copy2(audio_path, staged_audio)
+    staged_audio_rel = ""
+    if audio_path and Path(audio_path).is_file():
+        staged_audio = media_dir / "voiceover.mp3"
+        shutil.copy2(audio_path, staged_audio)
+        staged_audio_rel = "media/voiceover.mp3"
 
-    # Stage real article photo inside remotion_studio/public/news_photo.jpg (0-4s Hook + Tier 3 fallback)
+    # Stage real article photo inside remotion_studio/public/news_photo.jpg
     dest_photo = public_dir / "news_photo.jpg"
     if news_photo_local_path and Path(news_photo_local_path).is_file():
         shutil.copy2(news_photo_local_path, dest_photo)
@@ -541,7 +722,7 @@ def render_video_remotion(
             dest_path=dest_photo,
         )
 
-    # Ensure subtle whoosh, pop SFX, and ambient news/tech BGM bed exist
+    # Ensure all 5 SFX WAVs (whoosh, pop, chime, stamp, ding) + ambient BGM bed exist
     ensure_sfx_files(sfx_dir)
     synthesize_ambient_bgm(sfx_dir / "bgm.wav", duration_sec=min(audio_duration + 2.5, 58.0))
 
@@ -556,8 +737,9 @@ def render_video_remotion(
             "image_url": article.get("image_url", ""),
         },
         "generated": script_payload,
-        "audioDuration": round(min(audio_duration, MAX_VOICEOVER_SECONDS), 3),
-        "audioFile": "media/voiceover.mp3",
+        "storyboardScenes": storyboard_scenes or [],
+        "audioDuration": round(min(audio_duration, 58.0), 3),
+        "audioFile": staged_audio_rel,
         "newsPhotoFile": news_photo_file,
         "brollFile": broll_file,
         "brollTier": broll_tier,
@@ -568,6 +750,13 @@ def render_video_remotion(
         "bgmFile": "sfx/bgm.wav",
         "whooshFile": "sfx/whoosh.wav",
         "popFile": "sfx/pop.wav",
+        "sfxFiles": {
+            "whoosh": "sfx/whoosh.wav",
+            "pop": "sfx/pop.wav",
+            "chime": "sfx/chime.wav",
+            "stamp": "sfx/stamp.wav",
+            "ding": "sfx/ding.wav",
+        },
         "dateLabel": article.get("date_str") or datetime.now(timezone.utc).strftime("%d %b %Y").upper(),
     }
 
@@ -595,10 +784,10 @@ def render_video_remotion(
     ]
 
     logger.info(
-        "Rendering 9:16 editorial Reel %s (%.2fs, template=%s, motion=%s, broll_tier=%d)...",
+        "Rendering 9:16 storyboard Reel %s (%.2fs, scenes=%d, motion=%s, broll_tier=%d)...",
         output_resolved,
         audio_duration,
-        template_id,
+        len(storyboard_scenes or []),
         camera_motion,
         broll_tier,
     )
@@ -619,7 +808,7 @@ def render_video_remotion(
         raise RuntimeError(f"Remotion exited 0 but {output_resolved} was not produced.")
 
     logger.info(
-        "Editorial Reel rendered to %s (%.2f MB).",
+        "Storyboard Reel rendered to %s (%.2f MB).",
         output_resolved,
         output_resolved.stat().st_size / (1024 * 1024),
     )
@@ -644,16 +833,28 @@ def create_infographic_video(
     news_photo_local_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Full editorial motion-graphics Reel pipeline:
-    1. Synthesize Australian English voiceover.mp3 + word_timings.json (<55.5s cap).
-    2. Select non-repeating template & camera motion (`reel_rotation_state.json`).
+    Full Dynamic Scene-by-Scene Storyboard Reel pipeline:
+    1. Synthesize per-scene Australian English voiceovers + word timings (<58s cap).
+    2. Select non-repeating camera motion (`reel_rotation_state.json`).
     3. Run strict 3-tier B-roll fetcher (`broll_fetcher.py` + `used_broll_ids.json`).
-    4. Render full-bleed 1080x1920 30fps MP4 with Remotion.
+    4. Render 1080x1920 30fps MP4 with Remotion Storyboard Engine.
     """
-    audio_file = Path(voiceover_path)
+    media_dir = REMOTION_DIR / "public" / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_storyboard = script_payload.get("storyboard_scenes") or script_payload.get("scenes") or []
+    rendered_storyboard_scenes: List[Dict[str, Any]] = []
+    audio_file: Optional[Path] = Path(voiceover_path)
     word_timings: List[Dict[str, Any]] = []
 
-    if not skip_tts:
+    if raw_storyboard and not skip_tts:
+        rendered_storyboard_scenes, audio_duration, word_timings = synthesize_storyboard_audio(
+            scenes=raw_storyboard,
+            stage_dir=media_dir,
+            word_timings_path=word_timings_path,
+        )
+        audio_file = None  # Per-scene audio files play inside each TransitionSeries sequence
+    elif not skip_tts:
         audio_file, audio_duration, word_timings = generate_voiceover(
             script_payload["voiceover_script"],
             output_mp3=voiceover_path,
@@ -684,10 +885,7 @@ def create_infographic_video(
         motion_override=motion_override,
     )
 
-    media_dir = REMOTION_DIR / "public" / "media"
-    media_dir.mkdir(parents=True, exist_ok=True)
     broll_dest = media_dir / "broll.mp4"
-
     if skip_broll:
         if broll_dest.exists():
             broll_dest.unlink(missing_ok=True)
@@ -721,6 +919,7 @@ def create_infographic_video(
         broll_file=broll_rel_file,
         broll_tier=int(broll_info.get("tier") or 3),
         news_photo_local_path=news_photo_local_path,
+        storyboard_scenes=rendered_storyboard_scenes,
     )
 
     return {
@@ -728,7 +927,8 @@ def create_infographic_video(
         "props_file": str(props_file),
         "audio_duration": round(audio_duration, 3),
         "word_timings": word_timings,
-        "template_id": style_choice["template_id"],
+        "storyboard_scenes": rendered_storyboard_scenes,
+        "template_id": "storyboard_engine" if rendered_storyboard_scenes else style_choice["template_id"],
         "camera_motion": style_choice["camera_motion"],
         "broll": broll_info,
     }

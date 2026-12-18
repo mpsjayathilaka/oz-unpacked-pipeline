@@ -17,12 +17,39 @@ import {
   ReelTemplateId,
 } from "./types";
 import { KineticCaptions } from "./components/KineticCaptions";
+import { StoryboardComposition } from "./storyboard/StoryboardComposition";
 import {
   ReelTemplateStage,
   resolveCategoryTheme,
 } from "./templates/ReelTemplates";
 
-export const OzUnpackedComposition: React.FC<OzUnpackedProps> = ({
+export const OzUnpackedComposition: React.FC<OzUnpackedProps> = (props) => {
+  // Primary mode: Dynamic Scene-by-Scene Storyboard Engine (4-5 alternating Navy/Alabaster LEGO scenes)
+  if (Array.isArray(props.storyboardScenes) && props.storyboardScenes.length > 0) {
+    return (
+      <StoryboardComposition
+        scenes={props.storyboardScenes}
+        category={String(props.category || props.generated.category || "AUSTRALIA")}
+        ctaQuestion={props.generated.cta_question || "What do you make of this?"}
+        newsPhotoFile={props.newsPhotoFile}
+        brollFile={props.brollFile}
+        cameraMotion={props.cameraMotion || "zoom-in"}
+        bgmFile={props.bgmFile}
+        sfxFiles={
+          props.sfxFiles || {
+            whoosh: props.whooshFile,
+            pop: props.popFile,
+          }
+        }
+        fallbackAudioFile={props.audioFile}
+        fallbackWordTimings={props.wordTimings}
+      />
+    );
+  }
+  return <LegacyTemplateComposition {...props} />;
+};
+
+const LegacyTemplateComposition: React.FC<OzUnpackedProps> = ({
   generated,
   audioDuration,
   audioFile,

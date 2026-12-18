@@ -1,5 +1,10 @@
 import React from "react";
 import { Composition } from "remotion";
+import "@fontsource/montserrat/700.css";
+import "@fontsource/montserrat/800.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
 import "@fontsource/space-grotesk/700.css";
 import "@fontsource/plus-jakarta-sans/600.css";
 import "@fontsource/plus-jakarta-sans/700.css";
@@ -7,6 +12,7 @@ import "@fontsource/plus-jakarta-sans/800.css";
 import "flag-icons/css/flag-icons.min.css";
 
 import { OzUnpackedComposition } from "./OzUnpackedComposition";
+import { STORYBOARD_TRANSITION_FRAMES } from "./storyboard/types";
 import { OzLongformComposition } from "./longform/OzLongformComposition";
 import {
   LONGFORM_FPS,
@@ -145,6 +151,34 @@ export const RemotionRoot: React.FC = () => {
         height={HEIGHT}
         defaultProps={DEFAULT_PROPS}
         calculateMetadata={({ props }) => {
+          const sbScenes = Array.isArray(props.storyboardScenes)
+            ? props.storyboardScenes
+            : [];
+          if (sbScenes.length > 0) {
+            const sumFrames = sbScenes.reduce(
+              (acc, s) =>
+                acc +
+                Math.max(
+                  75,
+                  Number(s.durationInFrames) ||
+                    Math.ceil((Number(s.duration_sec) || 8) * FPS)
+                ),
+              0
+            );
+            const overlap =
+              Math.max(0, sbScenes.length - 1) * STORYBOARD_TRANSITION_FRAMES;
+            const totalFrames = Math.min(
+              MAX_DURATION_SECONDS * FPS,
+              Math.max(150, sumFrames - overlap)
+            );
+            return {
+              durationInFrames: totalFrames,
+              fps: FPS,
+              width: WIDTH,
+              height: HEIGHT,
+            };
+          }
+
           const audioDur = Number(props.audioDuration) || 25;
           const clamped = Math.min(Math.max(audioDur + 2.0, 7), MAX_DURATION_SECONDS);
           return {
