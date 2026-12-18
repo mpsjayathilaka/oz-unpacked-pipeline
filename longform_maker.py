@@ -34,6 +34,7 @@ from longform_generator import (
     mark_longform_posted,
 )
 from main import _has_fb_credentials, _has_yt_credentials, _is_dry_run, _load_local_env
+from media_fallback import VISUAL_MODE_EDITORIAL, resolve_post_visual
 from news_fetcher import strip_source_and_credit_links
 from thumbnail_maker import generate_youtube_thumbnail
 from uploader_fb import upload_facebook_video
@@ -152,23 +153,33 @@ def synthesize_scenes_audio(
         mp3_path = stage_dir / mp3_name
         wt_path = stage_dir / f"scene_{idx}_timings.json"
 
+        spoken_text = str(scene.get("voiceover_text") or scene.get("narration") or "").strip()
         _, dur_sec, word_timings = generate_voiceover(
-            script_text=scene["narration"],
+            script_text=spoken_text,
             output_mp3=str(mp3_path),
             word_timings_path=str(wt_path),
         )
         scene_dur_sec = round(dur_sec + SCENE_TAIL_PAUSE_SEC, 3)
         dur_frames = max(90, math.ceil(scene_dur_sec * LONGFORM_FPS))
 
-        chapter_lines.append(f"{_format_timestamp(running_sec)} {scene['chapter_label']}")
+        chapter_lbl = str(
+            scene.get("chapter_label")
+            or (scene.get("on_screen_data") or {}).get("headline")
+            or f"Part {idx + 1}"
+        ).strip()
+        chapter_lines.append(f"{_format_timestamp(running_sec)} {chapter_lbl}")
         overlap_sec = LONGFORM_TRANSITION_FRAMES / LONGFORM_FPS if idx < len(scenes) - 1 else 0.0
         running_sec += max(0.0, (dur_frames / LONGFORM_FPS) - overlap_sec)
 
         rendered_scenes.append(
             {
                 **scene,
+                "chapter_label": chapter_lbl,
+                "voiceover_text": spoken_text,
+                "narration": spoken_text,
                 "audioFile": f"longform/{mp3_name}",
                 "durationSec": round(dur_sec, 3),
+                "duration_sec": round(scene_dur_sec, 2),
                 "durationInFrames": dur_frames,
                 "wordTimings": word_timings,
             }
@@ -203,8 +214,41 @@ def stage_and_render_longform(
     sfx_dir.mkdir(parents=True, exist_ok=True)
 
     ensure_sfx_files(sfx_dir)
+    sfx_files: Dict[str, str] = {}
+    for sfx_name in ("whoosh", "pop", "chime", "stamp", "ding"):
+        if (sfx_dir / f"{sfx_name}.wav").is_file():
+            sfx_files[sfx_name] = f"sfx/{sfx_name}.wav"
+
     bgm_file = lf_dir / "bgm_longform.wav"
     _synthesize_longform_bgm(bgm_file, duration_sec=total_duration_sec)
+
+    # Optional visual fallback photo for MediaKenBurns scenes (strictly zero SOURCE/PHOTO overlays)
+    media_photo_path = lf_dir / "media_photo.jpg"
+    if media_photo_path.exists():
+        try:
+            media_photo_path.unlink()
+        except OSError:
+            pass
+
+    media_photo_rel = ""
+    visual_mode = VISUAL_MODE_EDITORIAL
+    has_media_scene = any(s.get("visual_module") == "MediaKenBurns" for s in rendered_scenes)
+    if has_media_scene or payload.get("background_image_url"):
+        vis = resolve_post_visual(
+            image_url=str(payload.get("background_image_url") or ""),
+            keywords=payload.get("visual_keywords") or [],
+            title=str(payload.get("topic_title") or ""),
+            category=str(payload.get("category") or ""),
+        )
+        visual_mode = str(vis.get("visual_mode") or VISUAL_MODE_EDITORIAL)
+        if vis.get("image") is not None:
+            vis["image"].save(media_photo_path, format="JPEG", quality=92, optimize=True)
+            media_photo_rel = "longform/media_photo.jpg"
+
+    is_storyboard = any(bool(s.get("visual_module")) for s in rendered_scenes)
+    outro_cta = ""
+    if rendered_scenes:
+        outro_cta = str((rendered_scenes[-1].get("on_screen_data") or {}).get("cta_question") or "")
 
     props = {
         "topic_id": payload["topic_id"],
@@ -212,9 +256,14 @@ def stage_and_render_longform(
         "topic_title": payload["topic_title"],
         "theme_accent": payload["theme_accent"],
         "scenes": rendered_scenes,
+        "storyboardScenes": rendered_scenes if is_storyboard else [],
+        "ctaQuestion": outro_cta or "What is your take on this?",
+        "mediaPhotoFile": media_photo_rel,
+        "visualMode": visual_mode,
         "bgmFile": "longform/bgm_longform.wav" if bgm_file.is_file() else "",
-        "whooshFile": "sfx/whoosh.wav",
-        "popFile": "sfx/pop.wav",
+        "whooshFile": sfx_files.get("whoosh", ""),
+        "popFile": sfx_files.get("pop", ""),
+        "sfxFiles": sfx_files,
         "dateLabel": datetime.now(timezone.utc).strftime("%d %b %Y").upper(),
     }
 
@@ -228,17 +277,31 @@ def stage_and_render_longform(
         out_dir = stills_dir or (BASE_DIR / "longform_preview_stills")
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Compute exact start frame of each scene so we capture Scene 1 (Hook), Scene 3 (Breakdown), Scene 6 (Takeaway)
         starts: List[int] = []
         cursor = 0
         for i, s in enumerate(rendered_scenes):
             starts.append(cursor)
             cursor += s["durationInFrames"] - (LONGFORM_TRANSITION_FRAMES if i < len(rendered_scenes) - 1 else 0)
 
-        target_indices = [0, min(2, len(rendered_scenes) - 1), len(rendered_scenes) - 1]
+        # Pick Scene 1 (Dark HookGate), first Light Alabaster body scene (FlippingCards/Leaderboard/Bars), and Final StampOutro
+        light_idx = next(
+            (
+                i
+                for i, s in enumerate(rendered_scenes)
+                if 0 < i < len(rendered_scenes) - 1
+                and s.get("bg_theme") == "alabaster"
+                and s.get("visual_module") in ("FlippingCards", "LeaderboardMeter", "ComparisonBars", "ChecklistBoosters")
+            ),
+            min(1, len(rendered_scenes) - 1),
+        )
+        target_indices: List[int] = []
+        for cand in (0, light_idx, len(rendered_scenes) - 1):
+            if cand not in target_indices:
+                target_indices.append(cand)
+
         rendered_stills: List[str] = []
         for s_idx in target_indices:
-            target_frame = starts[s_idx] + min(90, max(30, rendered_scenes[s_idx]["durationInFrames"] // 3))
+            target_frame = starts[s_idx] + min(95, max(35, rendered_scenes[s_idx]["durationInFrames"] // 3))
             still_path = (out_dir / f"longform_scene_{s_idx + 1}.png").resolve()
             cmd = remotion_cmd + [
                 "still",

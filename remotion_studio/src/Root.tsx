@@ -198,9 +198,18 @@ export const RemotionRoot: React.FC = () => {
         height={LONGFORM_HEIGHT}
         defaultProps={DEFAULT_LONGFORM_PROPS}
         calculateMetadata={({ props }) => {
-          const sceneList = Array.isArray(props.scenes) ? props.scenes : [];
+          const sbScenes = Array.isArray(props.storyboardScenes)
+            ? props.storyboardScenes
+            : [];
+          const sceneList = sbScenes.length > 0 ? sbScenes : Array.isArray(props.scenes) ? props.scenes : [];
           const sumFrames = sceneList.reduce(
-            (acc, s) => acc + Math.max(60, Number(s.durationInFrames) || 300),
+            (acc, s) =>
+              acc +
+              Math.max(
+                60,
+                Number(s.durationInFrames) ||
+                  Math.ceil((Number((s as { duration_sec?: number }).duration_sec) || 20) * LONGFORM_FPS)
+              ),
             0
           );
           const overlap = Math.max(0, sceneList.length - 1) * LONGFORM_TRANSITION_FRAMES;

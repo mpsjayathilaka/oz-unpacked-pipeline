@@ -12,14 +12,53 @@ import { linearTiming, TransitionSeries } from "@remotion/transitions";
 import { slide as slideTransition } from "@remotion/transitions/slide";
 import { wipe as wipeTransition } from "@remotion/transitions/wipe";
 import { COLORS, FONTS } from "../types";
+import type { StoryboardScene } from "../storyboard/types";
 import { LongformSceneView } from "./LongformSceneView";
+import { WidescreenStoryboardComposition } from "./WidescreenStoryboardComposition";
 import {
   getThemePalette,
   LONGFORM_TRANSITION_FRAMES,
   OzLongformProps,
 } from "./types";
 
-export const OzLongformComposition: React.FC<OzLongformProps> = ({
+export const OzLongformComposition: React.FC<OzLongformProps> = (props) => {
+  const sbFromProp = Array.isArray(props.storyboardScenes)
+    ? props.storyboardScenes
+    : [];
+  const sbFromScenes =
+    sbFromProp.length === 0 &&
+    Array.isArray(props.scenes) &&
+    props.scenes.some((s) => Boolean((s as unknown as StoryboardScene)?.visual_module))
+      ? (props.scenes as unknown as StoryboardScene[])
+      : [];
+
+  const activeStoryboard = sbFromProp.length > 0 ? sbFromProp : sbFromScenes;
+
+  if (activeStoryboard.length > 0) {
+    return (
+      <WidescreenStoryboardComposition
+        scenes={activeStoryboard}
+        category={props.category || "Australia"}
+        topicTitle={props.topic_title || "Oz Unpacked Explainer"}
+        ctaQuestion={props.ctaQuestion || "What is your take on this?"}
+        mediaPhotoFile={props.mediaPhotoFile}
+        visualMode={props.visualMode}
+        bgmFile={props.bgmFile}
+        sfxFiles={
+          props.sfxFiles ||
+          (props.whooshFile || props.popFile
+            ? { whoosh: props.whooshFile, pop: props.popFile }
+            : undefined)
+        }
+        dateLabel={props.dateLabel || ""}
+      />
+    );
+  }
+
+  return <LegacyLongformComposition {...props} />;
+};
+
+const LegacyLongformComposition: React.FC<OzLongformProps> = ({
   category,
   theme_accent,
   scenes,

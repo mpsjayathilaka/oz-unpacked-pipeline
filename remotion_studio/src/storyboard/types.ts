@@ -9,15 +9,45 @@ export type VisualModuleId =
   | "ChecklistBoosters"
   | "LeaderboardMeter"
   | "MediaKenBurns"
-  | "StampOutro";
-export type SamPose = "idle" | "surprised" | "idea" | "happy" | "pointing";
+  | "StampOutro"
+  | "LiveLineChart"
+  | "AnimatedBarRace"
+  | "InteractiveAusMap"
+  | "PhysicsCoinGate"
+  | "CardFanDeck"
+  | "FloatingPropCollage"
+  | "SplitTimeline";
+export type SamPose =
+  | "idle"
+  | "surprised"
+  | "idea"
+  | "happy"
+  | "pointing"
+  | "walking_in"
+  | "pointing_at_graph"
+  | "surprised_jump"
+  | "thinking_tilt"
+  | "celebrating";
 export type SfxName = "whoosh" | "chime" | "pop" | "stamp" | "ding";
+export type TransitionKind =
+  | "morph_wipe"
+  | "circular_iris"
+  | "diagonal_slash"
+  | "whip_pan"
+  | "zoom_through";
+export type PropFocusKind =
+  | "passport_stamp"
+  | "spinning_coin"
+  | "ticking_clock"
+  | "aeroplane"
+  | "gavel";
 
 export interface StoryboardDataItem {
   label: string;
   value: string;
   numeric: number;
   highlight: boolean;
+  subtext?: string;
 }
 
 export interface StoryboardOnScreenData {
@@ -29,10 +59,14 @@ export interface StoryboardOnScreenData {
   threshold_label?: string;
   threshold_value?: number;
   cta_question?: string;
+  sam_note?: string;
+  map_cities?: string[];
+  prop_focus?: PropFocusKind | string;
 }
 
 export interface StoryboardScene {
   scene_index?: number;
+  chapter_label?: string;
   duration_sec: number;
   durationInFrames?: number;
   bg_theme: BgTheme;
@@ -41,6 +75,8 @@ export interface StoryboardScene {
   on_screen_data: StoryboardOnScreenData;
   sam_pose: SamPose;
   sfx: SfxName;
+  camera_move?: string;
+  transition_in?: TransitionKind | string;
   voiceover_text: string;
   audioFile?: string;
   durationSec?: number;

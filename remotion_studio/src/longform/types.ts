@@ -1,6 +1,7 @@
-import { CharacterMood, COLORS, WordTiming } from "../types";
+import { CharacterMood, COLORS, VisualMode, WordTiming } from "../types";
+import type { SfxFileMap, StoryboardScene } from "../storyboard/types";
 
-export type LongformThemeAccent = "teal" | "amber" | "coral" | "sky";
+export type LongformThemeAccent = "teal" | "amber" | "coral" | "sky" | "mint";
 export type LongformChartType = "bar" | "ring" | "comparison" | "stat_cards";
 export type LongformSceneRole =
   | "hook"
@@ -44,9 +45,14 @@ export interface OzLongformProps extends Record<string, unknown> {
   topic_title: string;
   theme_accent: LongformThemeAccent;
   scenes: LongformRenderedScene[];
+  storyboardScenes?: StoryboardScene[];
+  ctaQuestion?: string;
+  mediaPhotoFile?: string;
+  visualMode?: VisualMode;
   bgmFile?: string;
   whooshFile?: string;
   popFile?: string;
+  sfxFiles?: SfxFileMap;
   dateLabel: string;
 }
 

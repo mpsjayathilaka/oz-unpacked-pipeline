@@ -1,7 +1,8 @@
 """
 longform_generator.py
-Evergreen Australian Deep-Dive Topic Selector & 3-Minute (160-190s) 6-Scene
-Infographic Script Generator for "Oz Unpacked" (16:9 Long-Form Pipeline).
+Evergreen Australian Deep-Dive Topic Selector & Dynamic 16:9 Scene-by-Scene
+Storyboard Generator (~2:45-3:15, 6-8 alternating Navy/Alabaster scenes)
+for "Oz Unpacked".
 
 Maintains `posted_longform.txt` (with slug + semantic headline deduplication and
 600-entry auto-trim) so no topic is ever repeated.
@@ -14,7 +15,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from google import genai
 from google.genai import types
@@ -24,7 +25,6 @@ from news_fetcher import (
     MAX_POSTED_ENTRIES,
     PARTIAL_PREFIX,
     TITLE_SEPARATOR,
-    build_title_signature,
     is_semantic_duplicate_title,
     normalize_title_keywords,
     strip_source_and_credit_links,
@@ -40,81 +40,168 @@ LONGFORM_CATEGORIES = [
     "Taxes & Super",
     "Laws & Fines",
     "Housing",
+    "Visas & Migration",
     "Scams & Consumer Rights",
     "Mega Projects",
 ]
 
-CategoryLiteral = Literal[
-    "Cost of Living",
-    "Taxes & Super",
-    "Laws & Fines",
-    "Housing",
-    "Scams & Consumer Rights",
-    "Mega Projects",
-]
+VALID_BG_THEMES = ("navy", "alabaster")
+VALID_ACCENT_COLORS = ("mint", "coral", "amber")
+VALID_SAM_POSES = (
+    "walking_in",
+    "pointing_at_graph",
+    "surprised_jump",
+    "thinking_tilt",
+    "celebrating",
+)
+LEGACY_SAM_POSE_MAP = {
+    "idle": "walking_in",
+    "pointing": "pointing_at_graph",
+    "surprised": "surprised_jump",
+    "shocked": "surprised_jump",
+    "idea": "thinking_tilt",
+    "thinking": "thinking_tilt",
+    "happy": "celebrating",
+}
+VALID_SFX_NAMES = ("whoosh", "chime", "pop", "stamp", "ding")
+VALID_CAMERA_MOVES = (
+    "zoom_into_data",
+    "map_flyin",
+    "pan_across",
+    "pull_back_reveal",
+    "orbit_focus",
+)
+VALID_TRANSITIONS = (
+    "diagonal_slash",
+    "circular_iris",
+    "whip_pan",
+    "morph_wipe",
+    "zoom_through",
+)
+VALID_PROP_FOCUSES = (
+    "passport_stamp",
+    "spinning_coin",
+    "ticking_clock",
+    "aeroplane",
+    "gavel",
+)
 
-ThemeAccent = Literal["teal", "amber", "coral", "sky"]
-SceneRole = Literal[
-    "hook",
-    "context",
-    "breakdown_1",
-    "breakdown_2",
-    "breakdown_3",
-    "takeaway",
-]
-ChartType = Literal["bar", "ring", "comparison", "stat_cards"]
-SamMood = Literal["explaining", "shocked", "thinking", "happy"]
+ADVANCED_BODY_MODULES: Tuple[str, ...] = (
+    "PhysicsCoinGate",
+    "InteractiveAusMap",
+    "LiveLineChart",
+    "AnimatedBarRace",
+    "CardFanDeck",
+    "FloatingPropCollage",
+    "SplitTimeline",
+)
+LEGACY_BODY_MODULES: Tuple[str, ...] = (
+    "HookGate",
+    "LeaderboardMeter",
+    "ComparisonBars",
+    "FlippingCards",
+    "ChecklistBoosters",
+    "MediaKenBurns",
+)
+BODY_VISUAL_MODULES: Tuple[str, ...] = ADVANCED_BODY_MODULES + LEGACY_BODY_MODULES
+VALID_VISUAL_MODULES: Tuple[str, ...] = BODY_VISUAL_MODULES + ("StampOutro",)
 
-VALID_THEMES = {"teal", "amber", "coral", "sky"}
-VALID_CHARTS = {"bar", "ring", "comparison", "stat_cards"}
-VALID_MOODS = {"explaining", "shocked", "thinking", "happy"}
-EXPECTED_ROLES: List[str] = [
-    "hook",
-    "context",
-    "breakdown_1",
-    "breakdown_2",
-    "breakdown_3",
-    "takeaway",
-]
+VALID_THEME_ACCENTS = {"teal", "amber", "coral", "sky", "mint"}
 
-
-class ChartDataItem(BaseModel):
-    label: str = Field(description="Short chart label (1-4 words).")
-    value: float = Field(description="Positive numeric value.")
-    display_value: str = Field(description="Formatted value (e.g. '$2,150', '11.5%').")
-    highlight: bool = Field(default=False, description="True on the key item.")
+# Target runtime: ~2:45-3:15 (165-195 seconds) at ~145 WPM (~400-460 words)
+TARGET_MIN_SCENES = 6
+TARGET_MAX_SCENES = 8
+TARGET_MIN_DURATION_SEC = 160.0
+TARGET_MAX_DURATION_SEC = 200.0
+SPEAKING_WPM = 145.0
 
 
-class LongformScene(BaseModel):
-    role: str = Field(description="hook, context, breakdown_1, breakdown_2, breakdown_3, or takeaway.")
-    chapter_label: str = Field(description="2-4 word chapter title.")
-    headline: str = Field(description="4-9 word slide headline.")
-    subheadline: str = Field(description="8-16 word explanatory line.")
-    narration: str = Field(description="65-85 words of plain spoken Australian English.")
-    chart_type: str = Field(description="bar, ring, comparison, or stat_cards.")
-    chart_title: str = Field(description="3-7 word chart header.")
-    chart_items: List[ChartDataItem] = Field(description="2 to 4 data points.")
-    key_stat_value: str = Field(description="Must match the highlighted chart item's display_value.")
-    key_stat_label: str = Field(description="2-5 word stat label.")
-    bullet_points: List[str] = Field(description="2 to 3 short bullet points.")
-    badge_tags: List[str] = Field(description="2 to 3 uppercase tags.")
-    sam_mood: str = Field(description="explaining, shocked, thinking, or happy.")
-    sam_note: str = Field(description="2-4 word host reaction.")
+# ---------- LEAN PYDANTIC SCHEMA (Prevents Gemini Grammar State Explosion) ----------
+
+class LongformDataItem(BaseModel):
+    label: str = Field(description="Short card/bar/checklist label (1 to 4 words, e.g. 'Subclass 189', 'Age 25-32').")
+    value: str = Field(description="Formatted display value or badge (e.g. '30 pts', '85+ pts', '+5 pts', '$2,350').")
+    numeric: float = Field(default=0.0, description="Positive numeric magnitude for bar/meter scaling.")
+    highlight: bool = Field(default=False, description="True on the focal/winning item.")
+    subtext: str = Field(default="", description="Optional short 3-8 word detail for wide 16:9 cards or checklists.")
+
+
+class LongformOnScreenData(BaseModel):
+    headline: str = Field(description="Punchy 3 to 8 word widescreen headline.")
+    subtitle: str = Field(default="", description="Crisp 6 to 15 word explanatory subheadline.")
+    primary_stat: str = Field(default="", description="Hero confirmed stat (e.g. '85-95 pts', '$48,000', '30 pts').")
+    secondary_stat: str = Field(default="", description="Before/baseline stat for HookGate shift (e.g. '65 pts min').")
+    items: List[LongformDataItem] = Field(
+        default_factory=list,
+        description="2 to 4 structured data points for ComparisonBars, FlippingCards, ChecklistBoosters, or LeaderboardMeter.",
+    )
+    threshold_label: str = Field(default="", description="Cutoff label for LeaderboardMeter (e.g. '65 PTS MINIMUM').")
+    threshold_value: float = Field(default=0.0, description="Numeric cutoff threshold for LeaderboardMeter.")
+    cta_question: str = Field(default="", description="Short debate/engagement question for StampOutro (max 10 words).")
+    sam_note: str = Field(default="", description="Short 2 to 5 word Sam reaction speech bubble (e.g. '65 is just the gate!').")
+    map_cities: List[str] = Field(
+        default_factory=list,
+        description="For InteractiveAusMap: 3-5 Australian city names (e.g. ['Sydney', 'Melbourne', 'Brisbane', 'Adelaide', 'Perth']).",
+    )
+    prop_focus: str = Field(
+        default="",
+        description="For FloatingPropCollage: one of 'passport_stamp', 'spinning_coin', 'ticking_clock', 'aeroplane', 'gavel'.",
+    )
+
+
+class LongformStoryboardScene(BaseModel):
+    chapter_label: str = Field(description="2 to 4 word chapter title for YouTube timestamps & top nav.")
+    duration_sec: float = Field(description="Estimated scene duration in seconds (18 to 34s for body, 10 to 16s for outro).")
+    bg_theme: str = Field(description="Strictly 'navy' (#0F172A) or 'alabaster' (#F8FAFC); alternate every scene.")
+    accent_color: str = Field(description="Strictly 'mint' (#10B981), 'coral' (#F43F5E), or 'amber' (#F59E0B).")
+    visual_module: str = Field(
+        description=(
+            "Choose the best advanced animated module: 'PhysicsCoinGate', 'InteractiveAusMap', 'LiveLineChart', "
+            "'AnimatedBarRace', 'CardFanDeck', 'FloatingPropCollage', 'SplitTimeline', or 'StampOutro' (final scene MUST be 'StampOutro'; "
+            "NEVER repeat the same visual_module back-to-back)."
+        )
+    )
+    on_screen_data: LongformOnScreenData
+    sam_pose: str = Field(
+        description="One of: 'walking_in', 'pointing_at_graph', 'surprised_jump', 'thinking_tilt', 'celebrating'."
+    )
+    camera_move: str = Field(
+        default="zoom_into_data",
+        description="Virtual camera preset: 'zoom_into_data', 'map_flyin', 'pan_across', 'pull_back_reveal', or 'orbit_focus'.",
+    )
+    transition_in: str = Field(
+        default="diagonal_slash",
+        description="Non-repeating scene transition: 'diagonal_slash', 'circular_iris', 'whip_pan', 'morph_wipe', or 'zoom_through'.",
+    )
+    sfx: str = Field(description="One of: 'whoosh', 'chime', 'pop', 'stamp', 'ding'.")
+    voiceover_text: str = Field(
+        description=(
+            "Clear, warm Australian English explainer narration for this scene. "
+            "55 to 75 spoken words per body scene (20 to 35 words for StampOutro), "
+            "plain spoken text only (no markdown, no brackets, no URLs)."
+        )
+    )
 
 
 class LongformVideoPayload(BaseModel):
     topic_id: str = Field(description="Lowercase kebab-case topic slug.")
-    category: str = Field(description="One of the 6 Oz Unpacked evergreen categories.")
+    category: str = Field(description="One of the Oz Unpacked evergreen categories.")
     topic_title: str = Field(description="Compelling Australian explainer topic title.")
-    theme_accent: str = Field(description="teal, amber, coral, or sky.")
-    thumbnail_text: str = Field(description="3-5 bold clickable words.")
-    thumbnail_subtext: str = Field(description="2-4 word thumbnail badge.")
-    thumbnail_stat: str = Field(description="Single punchy thumbnail stat.")
-    scenes: List[LongformScene] = Field(description="Exactly 6 scenes in chronological order.")
-    yt_title: str = Field(description="SEO YouTube title under 90 chars (no #Shorts).")
-    yt_description: str = Field(description="Engaging YouTube description.")
-    fb_caption: str = Field(description="Plain-text Facebook video caption with question.")
-    hashtags: List[str] = Field(description="5 to 8 Australian hashtags starting with '#'.")
+    theme_accent: str = Field(description="'mint', 'amber', 'coral', or 'teal'.")
+    thumbnail_text: str = Field(description="Strictly 3 to 5 bold, clickable words.")
+    thumbnail_subtext: str = Field(description="2 to 4 word thumbnail badge (e.g. '3-MIN DEEP DIVE').")
+    thumbnail_stat: str = Field(description="Single punchy thumbnail stat (e.g. '85+ PTS', '$180K LOST').")
+    visual_keywords: List[str] = Field(
+        default_factory=list,
+        description="2 to 3 short English photo search phrases for optional MediaKenBurns stock fallback.",
+    )
+    scenes: List[LongformStoryboardScene] = Field(
+        description="6 to 8 dynamic scenes in chronological order ending with 'StampOutro'."
+    )
+    yt_title: str = Field(description="Catchy SEO YouTube title under 90 chars (NO #Shorts).")
+    yt_description: str = Field(description="Engaging YouTube description with ZERO URLs or Source/Credit lines.")
+    fb_caption: str = Field(description="Plain-text Facebook video caption with question and ZERO URLs or Source lines.")
+    hashtags: List[str] = Field(description="5 to 7 Australian hashtags starting with '#'.")
 
 
 # ---------- HISTORY MANAGEMENT (`posted_longform.txt`) ----------
@@ -123,7 +210,6 @@ def _parse_longform_line(raw_line: str) -> Tuple[Optional[str], str, str, str]:
     """
     Parse a history line from `posted_longform.txt`.
     Format: `topic_id | Category | topic_title` (or `partial:<platform>|topic_id | Category | topic_title`).
-    Returns `(platform_or_none, topic_id, category, topic_title)`.
     """
     line = raw_line.strip()
     if not line or line.startswith("#"):
@@ -232,7 +318,7 @@ def mark_longform_platform_posted(
 
 
 def _pick_preferred_category(history: List[Dict[str, str]]) -> str:
-    """Rotate cleanly across the 6 Australian evergreen pillars so topics stay diverse."""
+    """Rotate cleanly across the Australian evergreen pillars so topics stay diverse."""
     if not history:
         return LONGFORM_CATEGORIES[0]
     counts = {c: 0 for c in LONGFORM_CATEGORIES}
@@ -241,7 +327,6 @@ def _pick_preferred_category(history: List[Dict[str, str]]) -> str:
         if c in counts:
             counts[c] += 1
     last_cat = history[-1].get("category", "")
-    # Pick the least-used category that differs from the immediately preceding video
     ordered = sorted(
         LONGFORM_CATEGORIES,
         key=lambda c: (counts[c], 1 if c == last_cat else 0),
@@ -249,7 +334,7 @@ def _pick_preferred_category(history: List[Dict[str, str]]) -> str:
     return ordered[0]
 
 
-# ---------- PAYLOAD NORMALIZATION & STAT CONSISTENCY ----------
+# ---------- STORYBOARD NORMALIZATION & INVARIANT ENFORCEMENT ----------
 
 def _clamp_words(text: str, max_words: int) -> str:
     words = str(text or "").strip().split()
@@ -258,104 +343,373 @@ def _clamp_words(text: str, max_words: int) -> str:
     return " ".join(words[:max_words]).rstrip(",;:-")
 
 
-def _normalize_scene(scene: Dict[str, Any], idx: int) -> Dict[str, Any]:
-    role = EXPECTED_ROLES[idx] if idx < len(EXPECTED_ROLES) else "breakdown_1"
-    chart_type = str(scene.get("chart_type") or "bar").strip().lower()
-    if chart_type not in VALID_CHARTS:
-        chart_type = "bar"
+def _clean_voiceover(text: str) -> str:
+    cleaned = strip_source_and_credit_links(str(text or ""))
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
+    cleaned = re.sub(r"[*_`#]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
 
-    sam_mood = str(scene.get("sam_mood") or "explaining").strip().lower()
-    if sam_mood not in VALID_MOODS:
-        sam_mood = "explaining"
 
-    raw_items = [it for it in (scene.get("chart_items") or []) if isinstance(it, dict)][:4]
-    clean_items: List[Dict[str, Any]] = []
-    for it in raw_items:
-        label = _clamp_words(it.get("label") or "Metric", 4)
+def _normalize_module_name(raw: Any, fallback: str) -> str:
+    compact = re.sub(r"[^A-Za-z]", "", str(raw or "")).lower()
+    lookup = {m.lower(): m for m in VALID_VISUAL_MODULES}
+    return lookup.get(compact, fallback)
+
+
+def _normalize_items(
+    raw_items: Any,
+    module: str,
+    headline: str,
+    subtitle: str,
+    primary_stat: str,
+) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for it in (raw_items or [])[:4]:
+        if not isinstance(it, dict):
+            continue
+        label = _clamp_words(strip_source_and_credit_links(str(it.get("label") or "")), 5)
+        value = _clamp_words(strip_source_and_credit_links(str(it.get("value") or "")), 6)
+        subtext = _clamp_words(strip_source_and_credit_links(str(it.get("subtext") or "")), 14)
+        if not label and not value:
+            continue
         try:
-            val = float(it.get("value", 0))
+            num = float(it.get("numeric") or 0.0)
         except (TypeError, ValueError):
-            val = 0.0
-        val = max(0.1, abs(val)) if val != 0 else 1.0
-        disp = str(it.get("display_value") or f"{val:g}").strip()
-        clean_items.append(
+            num = 0.0
+        if num == 0.0 and value:
+            m = re.search(r"(\d[\d,]*(?:\.\d+)?)", value)
+            if m:
+                try:
+                    num = float(m.group(1).replace(",", ""))
+                except ValueError:
+                    num = 0.0
+        items.append(
             {
-                "label": label,
-                "value": round(val, 2),
-                "display_value": disp,
+                "label": label or "Key Factor",
+                "value": value or (f"{num:g}" if num > 0 else "Key"),
+                "numeric": round(max(0.0, num), 2),
                 "highlight": bool(it.get("highlight", False)),
+                "subtext": subtext,
             }
         )
 
-    if len(clean_items) < 2:
-        clean_items = [
-            {"label": "Baseline", "value": 40.0, "display_value": "40%", "highlight": False},
-            {"label": "Current", "value": 60.0, "display_value": "60%", "highlight": True},
-        ]
+    needs_list = module in (
+        "ComparisonBars",
+        "FlippingCards",
+        "ChecklistBoosters",
+        "LeaderboardMeter",
+        "LiveLineChart",
+        "AnimatedBarRace",
+        "CardFanDeck",
+        "FloatingPropCollage",
+        "SplitTimeline",
+    )
+    if needs_list and len(items) < 2:
+        if len(items) == 0:
+            items.append(
+                {
+                    "label": _clamp_words(headline or "Primary Factor", 4),
+                    "value": primary_stat or "Key Metric",
+                    "numeric": 85.0,
+                    "highlight": True,
+                    "subtext": _clamp_words(subtitle, 9),
+                }
+            )
+        if len(items) < 2:
+            items.append(
+                {
+                    "label": "Baseline Benchmark",
+                    "value": "Standard",
+                    "numeric": 65.0,
+                    "highlight": False,
+                    "subtext": "Typical Australian baseline requirement",
+                }
+            )
 
-    if chart_type == "comparison" and len(clean_items) > 2:
-        clean_items = clean_items[:2]
+    if items and not any(i["highlight"] for i in items):
+        items[-1]["highlight"] = True
+    return items
 
-    # Guarantee exactly one highlighted chart item and bind key_stat_value directly to it
-    # so the scene's hero stat and chart can NEVER display contradictory numbers.
-    highlighted = [it for it in clean_items if it["highlight"]]
-    if not highlighted:
-        best_item = max(clean_items, key=lambda x: x["value"])
-        best_item["highlight"] = True
-        hero_item = best_item
-    else:
-        hero_item = highlighted[0]
-        for it in clean_items:
-            it["highlight"] = it is hero_item
 
-    canonical_stat = hero_item["display_value"]
-    key_stat_label = _clamp_words(scene.get("key_stat_label") or hero_item["label"], 6)
+def normalize_longform_storyboard_scenes(
+    raw_scenes: Any,
+    topic_title: str,
+    category: str,
+) -> List[Dict[str, Any]]:
+    """
+    Guarantee 6-8 dynamic 16:9 storyboard scenes with:
+    - Strictly alternating `bg_theme` (`navy` <-> `alabaster`)
+    - Zero back-to-back repeated `visual_module` values
+    - First scene anchored on `HookGate` (or valid opener), final scene ALWAYS `StampOutro`
+    - Valid `accent_color` (`mint`/`coral`/`amber`), `sam_pose`, `sfx`, and clean ~3-min duration
+    - Strictly zero source/credit URLs
+    """
+    scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:TARGET_MAX_SCENES]
 
-    bullets = [
-        _clamp_words(str(b), 12)
-        for b in (scene.get("bullet_points") or [])[:3]
-        if str(b).strip()
+    # Ensure at least 6 scenes
+    default_chapters = [
+        "The Big Picture",
+        "Minimum vs Reality",
+        "Key Breakdown",
+        "Pathway Options",
+        "Hidden Boosters",
+        "What To Do Next",
     ]
-    if len(bullets) < 2:
-        bullets.append(_clamp_words(scene.get("subheadline") or "Key Australian takeaway.", 12))
+    while len(scenes_in) < TARGET_MIN_SCENES:
+        idx = len(scenes_in)
+        is_end = idx == TARGET_MIN_SCENES - 1
+        scenes_in.append(
+            {
+                "chapter_label": default_chapters[idx % len(default_chapters)],
+                "duration_sec": 14.0 if is_end else 28.0,
+                "bg_theme": "navy" if idx % 2 == 0 else "alabaster",
+                "accent_color": VALID_ACCENT_COLORS[idx % len(VALID_ACCENT_COLORS)],
+                "visual_module": "StampOutro" if is_end else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
+                "on_screen_data": {
+                    "headline": topic_title if idx == 0 else default_chapters[idx % len(default_chapters)],
+                    "subtitle": f"Practical Australian breakdown for {category}.",
+                    "cta_question": "What do you think of these rules?",
+                    "sam_note": "Key takeaway!",
+                },
+                "sam_pose": "happy" if is_end else VALID_SAM_POSES[idx % len(VALID_SAM_POSES)],
+                "sfx": "stamp" if is_end else VALID_SFX_NAMES[idx % 4],
+                "voiceover_text": (
+                    "What is your take on this? Subscribe to Oz Unpacked for smart Australian explainers every week."
+                    if is_end
+                    else f"Let's unpack another crucial part of {topic_title} that everyday Australians need to know."
+                ),
+            }
+        )
 
-    tags = []
-    seen_tags: Set[str] = set()
-    for t in (scene.get("badge_tags") or [])[:3]:
-        clean = str(t).strip().lstrip("#").upper()[:16]
-        if clean and clean not in seen_tags:
-            seen_tags.add(clean)
-            tags.append(clean)
-    if len(tags) < 2:
-        for fallback in ("AUS GUIDE", "DATA", "2026"):
-            if fallback not in seen_tags:
-                tags.append(fallback)
-                seen_tags.add(fallback)
-            if len(tags) >= 2:
-                break
+    # Guarantee final scene is StampOutro
+    last_mod = _normalize_module_name(scenes_in[-1].get("visual_module"), "")
+    if last_mod != "StampOutro":
+        if len(scenes_in) < TARGET_MAX_SCENES:
+            scenes_in.append(
+                {
+                    "chapter_label": "Final Takeaway",
+                    "duration_sec": 14.0,
+                    "bg_theme": "navy",
+                    "accent_color": "mint",
+                    "visual_module": "StampOutro",
+                    "on_screen_data": {
+                        "headline": "OZ UNPACKED",
+                        "subtitle": f"Smart Australian explainers on {category}.",
+                        "cta_question": "Which step matters most to you?",
+                        "sam_note": "Follow for more!",
+                    },
+                    "sam_pose": "pointing",
+                    "sfx": "stamp",
+                    "voiceover_text": "Which part surprised you most? Subscribe and follow Oz Unpacked for weekly Australian explainers.",
+                }
+            )
+        else:
+            scenes_in[-1]["visual_module"] = "StampOutro"
 
-    narration = re.sub(r"\s+", " ", str(scene.get("narration") or "").strip())
+    normalized: List[Dict[str, Any]] = []
+    prev_module = ""
+    prev_transition = ""
+    prev_camera = ""
+    used_body_modules: List[str] = []
+    total_scenes = len(scenes_in)
 
-    return {
-        "role": role,
-        "chapter_label": _clamp_words(scene.get("chapter_label") or f"Part {idx + 1}", 4),
-        "headline": _clamp_words(scene.get("headline") or "", 10),
-        "subheadline": _clamp_words(scene.get("subheadline") or "", 18),
-        "narration": narration,
-        "chart_type": chart_type,
-        "chart_title": _clamp_words(scene.get("chart_title") or "Australian Breakdown", 8),
-        "chart_items": clean_items,
-        "key_stat_value": canonical_stat,
-        "key_stat_label": key_stat_label,
-        "bullet_points": bullets,
-        "badge_tags": tags,
-        "sam_mood": sam_mood,
-        "sam_note": _clamp_words(scene.get("sam_note") or "Key takeaway!", 4),
-    }
+    for idx, raw in enumerate(scenes_in):
+        is_first = idx == 0
+        is_last = idx == total_scenes - 1
+
+        # 1. Strict alternating bg_theme: navy -> alabaster -> navy -> alabaster ...
+        bg_theme = "navy" if idx % 2 == 0 else "alabaster"
+
+        # 2. Valid accent_color
+        accent = str(raw.get("accent_color") or "").strip().lower()
+        if accent not in VALID_ACCENT_COLORS:
+            accent = "coral" if is_first else ("mint" if is_last else VALID_ACCENT_COLORS[idx % len(VALID_ACCENT_COLORS)])
+
+        # 3. Valid non-repeating visual_module (preferring the 7 Advanced SVG/Physics Modules)
+        if is_last:
+            module = "StampOutro"
+        elif is_first:
+            module = _normalize_module_name(raw.get("visual_module"), fallback="PhysicsCoinGate")
+            if module == "StampOutro":
+                module = "PhysicsCoinGate"
+            used_body_modules.append(module)
+        else:
+            fallback_mod = ADVANCED_BODY_MODULES[idx % len(ADVANCED_BODY_MODULES)]
+            module = _normalize_module_name(raw.get("visual_module"), fallback=fallback_mod)
+            if module == "StampOutro":
+                module = fallback_mod
+            if module == prev_module:
+                candidates = [m for m in ADVANCED_BODY_MODULES if m != prev_module and m not in used_body_modules]
+                if not candidates:
+                    candidates = [m for m in ADVANCED_BODY_MODULES if m != prev_module]
+                module = candidates[0]
+            used_body_modules.append(module)
+
+        # 4. Valid articulated sam_pose, non-repeating camera_move, non-repeating transition_in, sfx
+        raw_pose = str(raw.get("sam_pose") or "").strip().lower()
+        sam_pose = LEGACY_SAM_POSE_MAP.get(raw_pose, raw_pose)
+        if sam_pose not in VALID_SAM_POSES:
+            sam_pose = "celebrating" if is_last else ("surprised_jump" if is_first else VALID_SAM_POSES[idx % len(VALID_SAM_POSES)])
+
+        raw_cam = str(raw.get("camera_move") or "").strip().lower()
+        if raw_cam not in VALID_CAMERA_MOVES or raw_cam == prev_camera:
+            if module == "InteractiveAusMap" and prev_camera != "map_flyin":
+                camera_move = "map_flyin"
+            elif module == "SplitTimeline" and prev_camera != "pan_across":
+                camera_move = "pan_across"
+            else:
+                cam_cands = [c for c in VALID_CAMERA_MOVES if c != prev_camera]
+                camera_move = cam_cands[idx % len(cam_cands)]
+        else:
+            camera_move = raw_cam
+
+        raw_trans = str(raw.get("transition_in") or "").strip().lower()
+        if raw_trans not in VALID_TRANSITIONS or raw_trans == prev_transition:
+            trans_cands = [t for t in VALID_TRANSITIONS if t != prev_transition]
+            transition_in = trans_cands[idx % len(trans_cands)]
+        else:
+            transition_in = raw_trans
+
+        default_sfx = "stamp" if is_last else ("whoosh" if is_first else VALID_SFX_NAMES[idx % 4])
+        sfx = str(raw.get("sfx") or default_sfx).strip().lower()
+        if sfx not in VALID_SFX_NAMES:
+            sfx = default_sfx
+
+        # 5. Clean on_screen_data (strictly strip URLs / Source / Credit text)
+        osd_raw = raw.get("on_screen_data") if isinstance(raw.get("on_screen_data"), dict) else {}
+        chapter_label = _clamp_words(
+            strip_source_and_credit_links(str(raw.get("chapter_label") or osd_raw.get("headline") or f"Part {idx + 1}")),
+            4,
+        )
+        headline = _clamp_words(
+            strip_source_and_credit_links(str(osd_raw.get("headline") or (topic_title if is_first else chapter_label))),
+            9,
+        )
+        subtitle = _clamp_words(
+            strip_source_and_credit_links(str(osd_raw.get("subtitle") or "")),
+            16,
+        )
+        primary_stat = strip_source_and_credit_links(str(osd_raw.get("primary_stat") or "")).strip()[:20]
+        secondary_stat = strip_source_and_credit_links(str(osd_raw.get("secondary_stat") or "")).strip()[:20]
+
+        items = _normalize_items(
+            osd_raw.get("items"),
+            module=module,
+            headline=headline,
+            subtitle=subtitle,
+            primary_stat=primary_stat,
+        )
+
+        # Bind primary_stat consistently when highlighted item exists in chart modules
+        if module in ("ComparisonBars", "LeaderboardMeter") and items and not primary_stat:
+            hl_item = next((i for i in items if i.get("highlight")), items[0])
+            primary_stat = hl_item["value"]
+
+        threshold_label = _clamp_words(strip_source_and_credit_links(str(osd_raw.get("threshold_label") or "")), 4)
+        try:
+            threshold_value = float(osd_raw.get("threshold_value") or 0.0)
+        except (TypeError, ValueError):
+            threshold_value = 0.0
+        if module == "LeaderboardMeter" and threshold_value <= 0:
+            nums = [it["numeric"] for it in items if it["numeric"] > 0]
+            threshold_value = round(min(nums), 1) if nums else 65.0
+            if not threshold_label:
+                threshold_label = "MINIMUM CUTOFF"
+
+        cta_q = _clamp_words(
+            strip_source_and_credit_links(str(osd_raw.get("cta_question") or "What do you make of this?")),
+            13,
+        )
+        if cta_q and not cta_q.endswith("?"):
+            cta_q = cta_q.rstrip(".!,;:") + "?"
+
+        sam_note = _clamp_words(
+            strip_source_and_credit_links(str(osd_raw.get("sam_note") or "")),
+            6,
+        )
+        if not sam_note:
+            sam_note = "Subscribe for more!" if is_last else "Watch closely!"
+
+        # 6. Voiceover & duration estimate (~145 WPM)
+        vo = _clean_voiceover(raw.get("voiceover_text") or raw.get("narration") or "")
+        if not vo:
+            vo = (
+                f"{cta_q} Subscribe and follow Oz Unpacked for weekly Australian explainers."
+                if is_last
+                else f"{headline}. {subtitle}".strip(". ") + "."
+            )
+
+        words_count = len(vo.split())
+        est_from_words = round(max(8.0, (words_count / SPEAKING_WPM) * 60.0 + 1.0), 1)
+        try:
+            raw_dur = float(raw.get("duration_sec") or est_from_words)
+        except (TypeError, ValueError):
+            raw_dur = est_from_words
+        # Clamp individual scene duration into sensible explainer pacing
+        dur = round(max(9.0 if is_last else 16.0, min(18.0 if is_last else 36.0, raw_dur)), 1)
+
+        map_cities = [
+            strip_source_and_credit_links(str(c)).strip()[:18]
+            for c in (osd_raw.get("map_cities") or [])
+            if str(c).strip()
+        ][:6]
+        raw_prop = str(osd_raw.get("prop_focus") or "").strip().lower()
+        prop_focus = raw_prop if raw_prop in VALID_PROP_FOCUSES else ("passport_stamp" if module == "FloatingPropCollage" else "")
+
+        normalized.append(
+            {
+                "scene_index": idx,
+                "chapter_label": chapter_label,
+                "duration_sec": dur,
+                "bg_theme": bg_theme,
+                "accent_color": accent,
+                "visual_module": module,
+                "on_screen_data": {
+                    "headline": headline,
+                    "subtitle": subtitle,
+                    "primary_stat": primary_stat,
+                    "secondary_stat": secondary_stat,
+                    "items": items,
+                    "threshold_label": threshold_label,
+                    "threshold_value": threshold_value,
+                    "cta_question": cta_q,
+                    "sam_note": sam_note,
+                    "map_cities": map_cities,
+                    "prop_focus": prop_focus,
+                },
+                "sam_pose": sam_pose,
+                "camera_move": camera_move,
+                "transition_in": transition_in,
+                "sfx": sfx,
+                "voiceover_text": vo,
+                # Backward-compatible mirror for audio synthesizer / metadata readers
+                "narration": vo,
+                "headline": headline,
+            }
+        )
+        prev_module = module
+        prev_camera = camera_move
+        prev_transition = transition_in
+
+    # Gently scale estimated duration_sec if model's declared sum drifts outside 160-200s
+    total_dur = sum(s["duration_sec"] for s in normalized)
+    if total_dur < TARGET_MIN_DURATION_SEC and total_dur > 0:
+        scale = 178.0 / total_dur
+        for s in normalized:
+            s["duration_sec"] = round(s["duration_sec"] * scale, 1)
+    elif total_dur > TARGET_MAX_DURATION_SEC:
+        scale = 188.0 / total_dur
+        for s in normalized:
+            s["duration_sec"] = round(s["duration_sec"] * scale, 1)
+
+    return normalized
 
 
 def _normalize_longform_payload(data: Dict[str, Any]) -> Dict[str, Any]:
-    topic_title = str(data.get("topic_title") or "Australian Money & Policy Explained").strip()
+    topic_title = strip_source_and_credit_links(
+        str(data.get("topic_title") or "Australian Money & Policy Explained")
+    ).strip()
     raw_slug = str(data.get("topic_id") or topic_title).lower()
     topic_id = re.sub(r"[^a-z0-9]+", "-", raw_slug).strip("-")[:64]
 
@@ -363,26 +717,29 @@ def _normalize_longform_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     if category not in LONGFORM_CATEGORIES:
         category = LONGFORM_CATEGORIES[0]
 
-    theme_accent = str(data.get("theme_accent") or "teal").strip().lower()
-    if theme_accent not in VALID_THEMES:
-        theme_accent = "teal"
+    theme_accent = str(data.get("theme_accent") or "amber").strip().lower()
+    if theme_accent not in VALID_THEME_ACCENTS:
+        theme_accent = "amber"
 
-    thumb_text = _clamp_words(data.get("thumbnail_text") or topic_title, 5).upper()
-    thumb_sub = _clamp_words(data.get("thumbnail_subtext") or "AUS DEEP DIVE", 4).upper()
+    thumb_text = _clamp_words(strip_source_and_credit_links(data.get("thumbnail_text") or topic_title), 5).upper()
+    thumb_sub = _clamp_words(strip_source_and_credit_links(data.get("thumbnail_subtext") or "3-MIN DEEP DIVE"), 4).upper()
 
-    raw_scenes = (data.get("scenes") or [])[:6]
-    scenes = [_normalize_scene(s, idx) for idx, s in enumerate(raw_scenes)]
+    scenes = normalize_longform_storyboard_scenes(
+        data.get("scenes"),
+        topic_title=topic_title,
+        category=category,
+    )
 
-    thumb_stat = str(data.get("thumbnail_stat") or "").strip()
+    thumb_stat = strip_source_and_credit_links(str(data.get("thumbnail_stat") or "")).strip()[:20]
     if not thumb_stat and scenes:
-        thumb_stat = scenes[0]["key_stat_value"]
+        thumb_stat = scenes[0]["on_screen_data"].get("primary_stat") or ""
 
-    yt_title = str(data.get("yt_title") or topic_title).strip()
+    yt_title = strip_source_and_credit_links(str(data.get("yt_title") or topic_title)).strip()
     yt_title = re.sub(r"#shorts\b", "", yt_title, flags=re.IGNORECASE).strip()[:90]
 
     hashtags: List[str] = []
     seen_h: Set[str] = set()
-    for h in (data.get("hashtags") or [])[:8]:
+    for h in (data.get("hashtags") or [])[:7]:
         clean = "#" + re.sub(r"[^A-Za-z0-9]", "", str(h).strip().lstrip("#"))
         if len(clean) > 1 and clean.lower() not in seen_h:
             seen_h.add(clean.lower())
@@ -392,6 +749,12 @@ def _normalize_longform_payload(data: Dict[str, Any]) -> Dict[str, Any]:
             hashtags.append(req)
             seen_h.add(req.lower())
 
+    visual_keywords = [
+        strip_source_and_credit_links(str(k)).strip()
+        for k in (data.get("visual_keywords") or [])
+        if str(k).strip()
+    ][:3]
+
     return {
         "topic_id": topic_id,
         "category": category,
@@ -400,7 +763,9 @@ def _normalize_longform_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "thumbnail_text": thumb_text,
         "thumbnail_subtext": thumb_sub,
         "thumbnail_stat": thumb_stat,
+        "visual_keywords": visual_keywords,
         "scenes": scenes,
+        "storyboard_scenes": scenes,
         "yt_title": yt_title,
         "yt_description": strip_source_and_credit_links(data.get("yt_description") or ""),
         "fb_caption": strip_source_and_credit_links(data.get("fb_caption") or ""),
@@ -413,8 +778,8 @@ def generate_longform_script(
     preferred_category: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Select a fresh high-value evergreen Australian topic not in `posted_longform.txt`
-    and generate a structured 6-scene (~3-minute / 160-190s) infographic script via
+    Select a fresh evergreen Australian topic not in `posted_longform.txt` and generate
+    a dynamic 6-8 scene (~2:45-3:15 / 400-460 words) 16:9 widescreen storyboard via
     Gemini (Interactions API with fast failover).
     """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -442,53 +807,50 @@ def generate_longform_script(
         candidate_models.append(FALLBACK_GEMINI_MODEL)
 
     prompt = f"""
-You are the lead writer, researcher, and motion-graphics producer for "Oz Unpacked",
-a smart, trustworthy, Vox/Kurzgesagt-style Australian explainer channel on YouTube and Facebook.
+You are the lead writer, researcher, and motion-graphics director for "Oz Unpacked",
+a smart, modern, Vox/Kurzgesagt-style Australian 16:9 widescreen explainer channel.
 
-Create ONE complete ~3-minute (160 to 190 seconds) 16:9 widescreen infographic video
-about a high-impact, evergreen Australian topic.
+Design ONE complete **~3-minute (2:45 to 3:15, 400 to 460 spoken words at ~145 WPM)**
+dynamic scene-by-scene storyboard about a high-impact evergreen Australian topic.
 
-PREFERRED CATEGORY FOR THIS EPISODE: {chosen_category}
+PREFERRED CATEGORY: {chosen_category}
 (Allowed categories: {", ".join(LONGFORM_CATEGORIES)})
 
-PREVIOUSLY COVERED TOPICS (DO NOT REPEAT OR OVERLAP ANY OF THESE):
+PREVIOUSLY COVERED TOPICS (DO NOT REPEAT OR OVERLAP):
 {history_lines}
 
-STRICT EDITORIAL & DATA GUIDELINES:
-1. Pick ONE super relevant, practical Australian topic everyday Aussies care deeply about
-   (e.g., how Australia's tax brackets actually work, hidden superannuation fees over 30 years,
-   how HECS-HELP indexation works, why Australian electricity bills keep rising, PayID & bank
-   impersonation scams, NSW/VIC/QLD road fines & demerit points, negative gearing explained,
-   Sydney Metro / Snowy 2.0 / Brisbane 2032 mega-project costs, supermarket unit-pricing tricks,
-   consumer refund rights under Australian Consumer Law).
-2. Grounded Australian accuracy: Use real, well-known Australian rules, agencies (ATO, ACCC,
-   RBA, ASIC, ABS, Fair Work, Services Australia), and realistic benchmark figures in AUD.
-   Where a figure is an illustrative example or typical benchmark, explicitly say "around"
-   or "for example" in the narration—NEVER claim made-up statistics as breaking news.
-3. EXACTLY 6 SCENES in order:
-   - Scene 1 (`hook`): Grab attention immediately with a relatable Aussie pain point or surprising figure.
-   - Scene 2 (`context`): Explain the big picture / why this system works the way it does in Australia.
-   - Scene 3 (`breakdown_1`): First data-backed mechanism or cost breakdown.
-   - Scene 4 (`breakdown_2`): Second concrete angle, rule, or real-world Aussie comparison.
-   - Scene 5 (`breakdown_3`): Third surprising catch, hidden trap, or key threshold to watch.
-   - Scene 6 (`takeaway`): Clear, practical, actionable summary Australians can actually use today +
-     natural sign-off ("Subscribe to Oz Unpacked for smart Australian explainers every week.").
-4. TARGET LENGTH (~3 MINUTES / 165–190 SECONDS):
-   - Write 75 to 95 spoken words in `narration` for EACH of the 6 scenes
-     (total ~480 to 550 words across all 6 scenes so spoken voiceover lasts ~170–190 seconds).
-   - Clear, warm, conversational Australian English. Plain spoken text ONLY (no markdown,
-     no brackets, no stage directions, no bullet symbols).
-5. ZERO CONTRADICTORY NUMBERS:
-   - Every scene has `chart_items` (2 to 4 items) with numeric `value`, formatted `display_value`,
-     and ONE item marked `highlight: true`.
-   - `key_stat_value` MUST EXACTLY MATCH the highlighted chart item's `display_value`!
-   - Vary `chart_type` across the 6 scenes using `'bar'`, `'ring'`, `'comparison'`, and `'stat_cards'`.
-6. THUMBNAIL & SEO:
-   - `thumbnail_text`: Strictly 3 to 5 bold, punchy, clickable words MAX (e.g. "HIDDEN SUPER FEES EXPOSED").
-   - `thumbnail_stat`: One big eye-catching stat (e.g. "$180K LOST", "12% RATE", "$1,200 FINE").
-   - `yt_title`: Catchy SEO title under 90 chars (NO `#Shorts` — this is 16:9 long-form!).
-   - `yt_description`: Engaging summary with zero URLs, zero external links, and no "Source:" / "Credit:" lines.
-   - `fb_caption`: Plain text (no markdown `**` or `##`), engaging, with a discussion question, and zero URLs or "Source:" / "Credit:" lines.
+OZ UNPACKED VISUAL STYLE GUIDE:
+- Alternate `bg_theme` EVERY scene: `"navy"` (#0F172A) -> `"alabaster"` (#F8FAFC) -> `"navy"` -> `"alabaster"` ...
+- Pick purposeful `accent_color`:
+  - `"mint"` (#10B981) for positive gains, boosts, granted pathways, savings
+  - `"coral"` (#F43F5E) for cutoffs, warnings, traps, costs, losses
+  - `"amber"` (#F59E0B) for highlights, bonuses, Australian benchmarks
+- Break the explainer into **6 to 8 distinct scenes** (7 scenes ideal), picking the best **advanced SVG/physics `visual_module`** for each beat (NEVER repeat the same `visual_module`, `camera_move`, or `transition_in` back-to-back):
+  1. `"PhysicsCoinGate"` (great Scene 1 opener): Hydraulic sliding gate + parabolic arcing point/dollar coins + spark burst + rolling counter (`secondary_stat` -> `primary_stat`).
+  2. `"InteractiveAusMap"`: Stylized Australia SVG map zooming across cities/states with radar pins & dashed flight arcs (populate `map_cities` e.g. `["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth"]` + 3 `items`).
+  3. `"LiveLineChart"`: SVG path-drawn curve (`strokeDashoffset`) with moving glowing dot & live tooltip (populate 4-5 `items` with ordered numeric points, e.g., Age 18-24 -> 25-32 peak -> 45+ drop, or cost curve over years).
+  4. `"AnimatedBarRace"`: Elastic overshoot horizontal bar race with rolling numbers & winner shimmer (3-4 `items` with accurate `numeric` values & formatted `value`).
+  5. `"CardFanDeck"`: 3D-perspective wide cards fanning/flipping side-by-side with glass shimmer sweep (2-3 `items` with `label`, `value`, and `subtext`).
+  6. `"FloatingPropCollage"`: Custom animated vector theater — set `prop_focus` (`"passport_stamp"`, `"spinning_coin"`, `"ticking_clock"`, `"aeroplane"`, or `"gavel"`) + 3 key booster/fact `items`.
+  7. `"SplitTimeline"`: Continuous SVG horizontal timeline rail drawing forward with popping milestone nodes (3-4 chronological `items`).
+  8. `"StampOutro"` (MUST be the final scene): Articulated celebrating Sam + slamming `OZ UNPACKED` stamp + short `cta_question` + warm subscribe/follow sign-off.
+
+STRICT EDITORIAL & PACING RULES:
+1. Grounded Australian accuracy: Use real Australian rules, agencies (Home Affairs, ATO, ACCC, RBA, ASIC, ABS, Fair Work, Services Australia), and realistic AUD/points benchmarks. Say "around" or "typically" for illustrative examples; never fabricate fake breaking news.
+2. TARGET WORD COUNT (~400 to 460 words total across 6-8 scenes -> ~2:45-3:15 at 145 WPM):
+   - Write 55 to 72 crisp spoken words in `voiceover_text` for each body scene and 20 to 32 words for `StampOutro`.
+   - Plain conversational Australian English ONLY (no markdown, no brackets, no stage directions, no URLs).
+3. ARTICULATED SAM, CAMERA & TRANSITIONS:
+   - Choose expressive `sam_pose` per scene (`"walking_in"`, `"pointing_at_graph"`, `"surprised_jump"`, `"thinking_tilt"`, `"celebrating"`) + punchy 2-5 word `sam_note` speech bubble.
+   - Vary `camera_move` (`"zoom_into_data"`, `"map_flyin"`, `"pan_across"`, `"pull_back_reveal"`, `"orbit_focus"`) and `transition_in` (`"diagonal_slash"`, `"circular_iris"`, `"whip_pan"`, `"morph_wipe"`, `"zoom_through"`) so NO two consecutive scenes share a camera move or transition.
+   - Choose matching `sfx` (`"whoosh"`, `"chime"`, `"pop"`, `"stamp"`, `"ding"` — use `"stamp"` on `StampOutro`).
+4. ZERO CONTRADICTORY NUMBERS & ZERO SOURCE LINKS:
+   - Never contradict `primary_stat` vs `items`.
+   - NEVER include any URLs, external links, "Source:", or "Credit:" text anywhere in `yt_description`, `fb_caption`, or scene copy.
+5. THUMBNAIL & SEO:
+   - `thumbnail_text`: Strictly 3 to 5 bold clickable words MAX.
+   - `thumbnail_stat`: One punchy stat (e.g. `"85+ PTS"`, `"$180K LOST"`).
+   - `yt_title`: Catchy SEO title under 90 chars (NO `#Shorts`).
 """.strip()
 
     interaction = None
@@ -510,7 +872,7 @@ STRICT EDITORIAL & DATA GUIDELINES:
 
         for attempt in range(1, max_tries + 1):
             logger.info(
-                "Generating 3-minute long-form script with '%s' (attempt %d/%d, %.0fs timeout)...",
+                "Generating 16:9 3-min storyboard with '%s' (attempt %d/%d, %.0fs timeout)...",
                 model_name,
                 attempt,
                 max_tries,
@@ -525,9 +887,7 @@ STRICT EDITORIAL & DATA GUIDELINES:
                         "mime_type": "application/json",
                         "schema": LongformVideoPayload.model_json_schema(),
                     },
-                    generation_config={
-                        "thinking_level": "low",
-                    },
+                    generation_config={"thinking_level": "low"},
                     timeout=timeout_sec,
                 )
                 break
@@ -540,55 +900,40 @@ STRICT EDITORIAL & DATA GUIDELINES:
                     or "resource_exhausted" in err_str.lower()
                 )
                 if is_primary and is_rate_limited:
-                    logger.warning(
-                        "Primary model '%s' returned 429; failing over immediately.",
-                        model_name,
-                    )
+                    logger.warning("Primary model '%s' returned 429; failing over immediately.", model_name)
                     break
                 if attempt < max_tries:
                     wait_sec = 2.0 * attempt
-                    logger.warning(
-                        "Gemini '%s' attempt %d failed (%s). Retrying in %.1fs...",
-                        model_name,
-                        attempt,
-                        exc,
-                        wait_sec,
-                    )
+                    logger.warning("Gemini '%s' attempt %d failed (%s). Retrying in %.1fs...", model_name, attempt, exc, wait_sec)
                     time.sleep(wait_sec)
                 else:
-                    logger.warning(
-                        "Gemini '%s' exhausted %d attempts (%s).",
-                        model_name,
-                        max_tries,
-                        exc,
-                    )
+                    logger.warning("Gemini '%s' exhausted %d attempts (%s).", model_name, max_tries, exc)
         if interaction is not None:
             break
 
     if interaction is None:
-        raise RuntimeError(f"All Gemini models failed for long-form script: {last_exc}") from last_exc
+        raise RuntimeError(f"All Gemini models failed for 16:9 storyboard: {last_exc}") from last_exc
     if not interaction.output_text:
-        raise RuntimeError("Gemini API returned an empty long-form script response.")
+        raise RuntimeError("Gemini API returned an empty 16:9 storyboard response.")
 
     parsed = LongformVideoPayload.model_validate_json(interaction.output_text)
     payload = _normalize_longform_payload(parsed.model_dump())
 
-    # Guard against accidental topic repeat
     if payload["topic_id"] in used_ids or is_semantic_duplicate_title(
         payload["topic_title"], used_signatures
     ):
-        logger.warning(
-            "Generated topic '%s' resembles a previously covered topic; appending freshness suffix.",
-            payload["topic_id"],
-        )
+        logger.warning("Generated topic '%s' resembles a previous topic.", payload["topic_id"])
 
-    total_words = sum(len(s["narration"].split()) for s in payload["scenes"])
+    total_words = sum(len(s["voiceover_text"].split()) for s in payload["scenes"])
+    est_dur = sum(s["duration_sec"] for s in payload["scenes"])
     logger.info(
-        "Generated 3-min long-form script: topic='%s' (%s), scenes=%d, total_words=%d, thumb='%s'",
+        "Generated 16:9 storyboard: topic='%s' (%s), scenes=%d, modules=%s, themes=%s, words=%d, est=%.0fs",
         payload["topic_title"],
         payload["category"],
         len(payload["scenes"]),
+        [s["visual_module"] for s in payload["scenes"]],
+        [s["bg_theme"] for s in payload["scenes"]],
         total_words,
-        payload["thumbnail_text"],
+        est_dur,
     )
     return payload
