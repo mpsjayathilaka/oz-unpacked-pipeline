@@ -32,6 +32,12 @@ import {
 } from "./LegoModules";
 import { SceneTransitionSfxLayer } from "./SfxTriggers";
 import {
+  buildIndexedCaptionChunks,
+  getActiveWordIndex,
+  isSpeechActiveAtMs,
+  normalizeSceneWordTimings,
+} from "./wordSync";
+import {
   getScenePalette,
   SfxFileMap,
   STORYBOARD_TRANSITION_FRAMES,
@@ -55,39 +61,7 @@ interface StoryboardCompositionProps {
   fallbackWordTimings?: WordTiming[];
 }
 
-interface CaptionChunk {
-  words: WordTiming[];
-  start: number;
-  end: number;
-}
-
-function buildChunks(words: WordTiming[]): CaptionChunk[] {
-  const chunks: CaptionChunk[] = [];
-  let cur: WordTiming[] = [];
-  let chars = 0;
-  for (const w of words) {
-    const nextChars = chars + w.text.length + (cur.length ? 1 : 0);
-    if (cur.length >= 4 || (cur.length >= 3 && nextChars > 24)) {
-      chunks.push({ words: cur, start: cur[0].start, end: cur[cur.length - 1].end });
-      cur = [w];
-      chars = w.text.length;
-    } else {
-      cur.push(w);
-      chars = nextChars;
-    }
-  }
-  if (cur.length) {
-    chunks.push({ words: cur, start: cur[0].start, end: cur[cur.length - 1].end });
-  }
-  for (let i = 0; i < chunks.length - 1; i++) {
-    if (chunks[i + 1].start - chunks[i].end < 0.3) {
-      chunks[i].end = chunks[i + 1].start;
-    }
-  }
-  return chunks;
-}
-
-/** Lower-third word-by-word subtitles strictly inside the Reels/Shorts safe zone. */
+/** Lower-third word-by-word subtitles driven by exact `word_timings` active word indices inside the Reels/Shorts safe zone. */
 const SceneLowerThirdCaptions: React.FC<{
   scene: StoryboardScene;
   isLight: boolean;
@@ -96,42 +70,31 @@ const SceneLowerThirdCaptions: React.FC<{
 }> = ({ scene, isLight, accent, accentFg }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const localTime = frame / fps;
+  const currentMs = (frame / fps) * 1000;
 
-  const chunks = useMemo(() => {
-    const words =
-      scene.wordTimings && scene.wordTimings.length > 0
-        ? scene.wordTimings
-        : scene.voiceover_text
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((text, idx, arr) => {
-              const dur = Math.max(2, scene.durationSec || scene.duration_sec || 6);
-              const per = dur / Math.max(1, arr.length);
-              return { text, start: idx * per, end: (idx + 1) * per };
-            });
-    return buildChunks(words);
-  }, [scene]);
+  const { words, chunks } = useMemo(() => {
+    const normWords = normalizeSceneWordTimings(scene, fps);
+    return {
+      words: normWords,
+      chunks: buildIndexedCaptionChunks(normWords, 4, 24),
+    };
+  }, [scene, fps]);
 
-  const activeIdx = chunks.findIndex(
-    (c) => localTime >= c.start - 0.04 && localTime <= c.end + 0.12
+  const activeWordIdx = getActiveWordIndex(words, currentMs);
+  if (activeWordIdx < 0 || chunks.length === 0) return null;
+
+  const activeChunkIdx = chunks.findIndex((c) =>
+    c.words.some((w) => w.globalIndex === activeWordIdx)
   );
-  if (activeIdx < 0) return null;
+  if (activeChunkIdx < 0) return null;
 
-  const chunk = chunks[activeIdx];
-  const chunkStartFrame = Math.floor(chunk.start * fps);
+  const chunk = chunks[activeChunkIdx];
+  const chunkStartFrame = Math.floor((chunk.start_ms / 1000) * fps);
   const pop = spring({
     frame: Math.max(0, frame - chunkStartFrame),
     fps,
     config: { damping: 14, stiffness: 250, mass: 0.5 },
   });
-
-  let spokenIdx = 0;
-  for (let i = 0; i < chunk.words.length; i++) {
-    if (localTime >= chunk.words[i].start - 0.02) {
-      spokenIdx = i;
-    }
-  }
 
   return (
     <div
@@ -168,9 +131,16 @@ const SceneLowerThirdCaptions: React.FC<{
           maxWidth: 904,
         }}
       >
-        {chunk.words.map((w, idx) => {
-          const isSpoken = idx === spokenIdx;
-          const isPast = idx < spokenIdx;
+        {chunk.words.map((w) => {
+          const isSpoken = w.globalIndex === activeWordIdx;
+          const isPast = w.globalIndex < activeWordIdx;
+          const wordPop = isSpoken
+            ? spring({
+                frame: Math.max(0, frame - w.startFrame),
+                fps,
+                config: { damping: 12, stiffness: 280, mass: 0.45 },
+              })
+            : 0;
           const baseColor = isLight
             ? isPast
               ? STYLE_GUIDE.navy
@@ -180,7 +150,7 @@ const SceneLowerThirdCaptions: React.FC<{
             : "rgba(248, 250, 252, 0.75)";
           return (
             <span
-              key={`${activeIdx}-${idx}`}
+              key={`cap-${activeChunkIdx}-${w.globalIndex}`}
               style={{
                 fontFamily: STYLE_GUIDE.fontBody,
                 fontWeight: 700,
@@ -191,9 +161,10 @@ const SceneLowerThirdCaptions: React.FC<{
                 background: isSpoken ? accent : "transparent",
                 color: isSpoken ? accentFg : baseColor,
                 display: "inline-block",
+                transform: isSpoken ? `scale(${(0.95 + wordPop * 0.08).toFixed(3)})` : undefined,
               }}
             >
-              {w.text}
+              {w.word}
             </span>
           );
         })}
@@ -227,14 +198,14 @@ const StoryboardSceneCanvas: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = getScenePalette(scene.bg_theme, scene.accent_color);
-  const localSec = frame / fps;
+  const currentMs = (frame / fps) * 1000;
+  const sceneWords = useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
 
-  const isSpeaking =
-    scene.wordTimings && scene.wordTimings.length > 0
-      ? scene.wordTimings.some(
-          (w) => localSec >= w.start - 0.05 && localSec <= w.end + 0.08
-        )
-      : localSec < (scene.durationSec || scene.duration_sec || 6);
+  const isSpeaking = isSpeechActiveAtMs(
+    sceneWords,
+    currentMs,
+    (scene.durationSec || scene.duration_sec || 6) * 1000
+  );
 
   const advProps = {
     scene,
@@ -406,10 +377,10 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
     const raw: Array<{ start: number; end: number }> = [];
     for (let i = 0; i < safeScenes.length; i++) {
       const baseSec = (sceneStarts[i] || 0) / fps;
-      for (const w of safeScenes[i].wordTimings || []) {
+      for (const w of normalizeSceneWordTimings(safeScenes[i], fps)) {
         raw.push({
-          start: Math.max(0, baseSec + w.start),
-          end: Math.max(baseSec + w.start + 0.08, baseSec + w.end),
+          start: Math.max(0, baseSec + w.startSec),
+          end: Math.max(baseSec + w.startSec + 0.08, baseSec + w.endSec),
         });
       }
     }

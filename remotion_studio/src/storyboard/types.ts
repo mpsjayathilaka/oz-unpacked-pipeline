@@ -88,6 +88,7 @@ export interface StoryboardScene {
   voiceover_text: string;
   audioFile?: string;
   durationSec?: number;
+  word_timings?: Array<{ word: string; start_ms: number; end_ms: number }>;
   wordTimings?: WordTiming[];
 }
 

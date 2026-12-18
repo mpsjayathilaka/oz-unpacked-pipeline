@@ -81,6 +81,9 @@ export interface StickerCue {
 }
 
 export interface WordTiming {
+  word?: string;
+  start_ms?: number;
+  end_ms?: number;
   text: string;
   start: number;
   end: number;
@@ -138,6 +141,7 @@ export interface OzUnpackedProps extends Record<string, unknown> {
   templateId?: ReelTemplateId;
   cameraMotion?: CameraMotion;
   category?: BrandCategory | string;
+  word_timings?: Array<{ word: string; start_ms: number; end_ms: number }>;
   wordTimings: WordTiming[];
   bgmFile?: string;
   bgmPreDucked?: boolean;

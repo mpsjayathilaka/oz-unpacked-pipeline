@@ -183,6 +183,14 @@ def synthesize_scenes_audio(
                 "durationSec": round(dur_sec, 3),
                 "duration_sec": round(scene_dur_sec, 2),
                 "durationInFrames": dur_frames,
+                "word_timings": [
+                    {
+                        "word": str(w.get("word") or w.get("text") or ""),
+                        "start_ms": int(w.get("start_ms", round(float(w.get("start", 0.0)) * 1000))),
+                        "end_ms": int(w.get("end_ms", round(float(w.get("end", 0.08)) * 1000))),
+                    }
+                    for w in word_timings
+                ],
                 "wordTimings": word_timings,
             }
         )

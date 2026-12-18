@@ -98,12 +98,84 @@ def _build_subprocess_env() -> Dict[str, str]:
     return env
 
 
+def build_even_word_timings(
+    text: str,
+    duration_sec: float,
+) -> List[Dict[str, Any]]:
+    """
+    Smooth fallback when edge-tts omits WordBoundary events: distributes words
+    evenly across `duration_sec` in the exact `{word, start_ms, end_ms, text, start, end}` format.
+    """
+    tokens = [tok.strip() for tok in str(text or "").split() if tok.strip()]
+    if not tokens:
+        return []
+    total_ms = max(250, int(round(max(0.5, float(duration_sec or 0.0)) * 1000.0)))
+    step_ms = total_ms / len(tokens)
+    result: List[Dict[str, Any]] = []
+    for idx, tok in enumerate(tokens):
+        start_ms = int(round(idx * step_ms))
+        end_ms = max(start_ms + 80, int(round((idx + 1) * step_ms)))
+        result.append(
+            {
+                "word": tok,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "text": tok,
+                "start": round(start_ms / 1000.0, 3),
+                "end": round(end_ms / 1000.0, 3),
+            }
+        )
+    return result
+
+
+def normalize_word_timings(
+    raw_timings: Optional[List[Dict[str, Any]]],
+    *,
+    fallback_text: str = "",
+    fallback_duration_sec: float = 0.0,
+) -> List[Dict[str, Any]]:
+    """
+    Normalize any word-timing list into a compact, consistent array containing BOTH
+    the millisecond schema (`word`, `start_ms`, `end_ms`) and seconds aliases (`text`, `start`, `end`),
+    falling back smoothly to even pacing when `raw_timings` is empty.
+    """
+    normalized: List[Dict[str, Any]] = []
+    for item in raw_timings or []:
+        if not isinstance(item, dict):
+            continue
+        word_text = str(item.get("word") or item.get("text") or "").strip()
+        if not word_text:
+            continue
+        if "start_ms" in item:
+            start_ms = max(0, int(round(float(item["start_ms"]))))
+        else:
+            start_ms = max(0, int(round(float(item.get("start", 0.0)) * 1000.0)))
+        if "end_ms" in item:
+            end_ms = max(start_ms + 80, int(round(float(item["end_ms"]))))
+        else:
+            raw_end = float(item.get("end", (start_ms / 1000.0) + 0.08))
+            end_ms = max(start_ms + 80, int(round(raw_end * 1000.0)))
+        normalized.append(
+            {
+                "word": word_text,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "text": word_text,
+                "start": round(start_ms / 1000.0, 3),
+                "end": round(end_ms / 1000.0, 3),
+            }
+        )
+    if not normalized and fallback_text and fallback_duration_sec > 0:
+        return build_even_word_timings(fallback_text, fallback_duration_sec)
+    return normalized
+
+
 async def _synthesize_edge_tts_with_timings(
     text: str,
     voice: str,
     output_mp3: Path,
 ) -> List[Dict[str, Any]]:
-    """Stream edge-tts audio to MP3 while capturing exact word-level timestamps."""
+    """Stream edge-tts audio to MP3 while capturing exact WordBoundary millisecond timestamps."""
     tts_rate = os.getenv("TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
     communicate = edge_tts.Communicate(
         text=text,
@@ -122,13 +194,18 @@ async def _synthesize_edge_tts_with_timings(
                 word_text = str(chunk.get("text", "")).strip()
                 if not word_text:
                     continue
-                offset_sec = float(chunk.get("offset", 0)) / 10_000_000.0
-                dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
+                # edge-tts offsets/durations are in 100-nanosecond ticks (10_000 ticks = 1 ms)
+                start_ms = max(0, int(round(float(chunk.get("offset", 0)) / 10_000.0)))
+                dur_ms = max(80, int(round(float(chunk.get("duration", 0)) / 10_000.0)))
+                end_ms = start_ms + dur_ms
                 word_timings.append(
                     {
+                        "word": word_text,
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
                         "text": word_text,
-                        "start": round(offset_sec, 3),
-                        "end": round(offset_sec + max(dur_sec, 0.08), 3),
+                        "start": round(start_ms / 1000.0, 3),
+                        "end": round(end_ms / 1000.0, 3),
                     }
                 )
 
@@ -174,6 +251,11 @@ def generate_voiceover(
         raise RuntimeError(f"edge-tts failed to create a valid audio file at {out_path}")
 
     duration = get_audio_duration(out_path)
+    word_timings = normalize_word_timings(
+        word_timings,
+        fallback_text=script_text,
+        fallback_duration_sec=duration,
+    )
 
     # Hard cap guard: keep spoken voiceover <= 55.5s so total Reel never exceeds 58s
     if duration > MAX_VOICEOVER_SECONDS:
@@ -197,8 +279,12 @@ def generate_voiceover(
             tmp_fast.replace(out_path)
             duration = get_audio_duration(out_path)
             for wt in word_timings:
-                wt["start"] = round(float(wt["start"]) / speed_factor, 3)
-                wt["end"] = round(float(wt["end"]) / speed_factor, 3)
+                new_start_ms = max(0, int(round(float(wt["start_ms"]) / speed_factor)))
+                new_end_ms = max(new_start_ms + 80, int(round(float(wt["end_ms"]) / speed_factor)))
+                wt["start_ms"] = new_start_ms
+                wt["end_ms"] = new_end_ms
+                wt["start"] = round(new_start_ms / 1000.0, 3)
+                wt["end"] = round(new_end_ms / 1000.0, 3)
             logger.info(
                 "Applied %.2fx tempo cap to keep voiceover under %.1fs (new duration: %.2fs).",
                 speed_factor,
@@ -216,6 +302,7 @@ def generate_voiceover(
                 {
                     "voice": chosen_voice,
                     "audio_duration": round(duration, 3),
+                    "word_timings": word_timings,
                     "words": word_timings,
                 },
                 indent=2,
@@ -820,8 +907,12 @@ def synthesize_storyboard_audio(
             new_dur = _speed_up_mp3_in_place(Path(s["_local_mp3"]), factor)
             s["durationSec"] = round(new_dur, 3)
             for w in s["wordTimings"]:
-                w["start"] = round(float(w["start"]) / factor, 3)
-                w["end"] = round(float(w["end"]) / factor, 3)
+                new_start_ms = max(0, int(round(float(w.get("start_ms", float(w.get("start", 0.0)) * 1000.0)) / factor)))
+                new_end_ms = max(new_start_ms + 80, int(round(float(w.get("end_ms", float(w.get("end", 0.08)) * 1000.0)) / factor)))
+                w["start_ms"] = new_start_ms
+                w["end_ms"] = new_end_ms
+                w["start"] = round(new_start_ms / 1000.0, 3)
+                w["end"] = round(new_end_ms / 1000.0, 3)
 
     final_scenes: List[Dict[str, Any]] = []
     all_word_timings: List[Dict[str, Any]] = []
@@ -830,16 +921,32 @@ def synthesize_storyboard_audio(
     for idx, s in enumerate(built_scenes):
         scene_total_sec = round(s["durationSec"] + s["_tail_pad"], 3)
         dur_frames = max(75, math.ceil(scene_total_sec * STORYBOARD_FPS))
-        for w in s["wordTimings"]:
+        norm_scene_wt = normalize_word_timings(
+            s.get("wordTimings"),
+            fallback_text=str(s.get("voiceover_text") or ""),
+            fallback_duration_sec=float(s.get("durationSec") or scene_total_sec),
+        )
+        offset_ms = int(round(running_offset_sec * 1000.0))
+        for w in norm_scene_wt:
+            g_start_ms = offset_ms + int(w["start_ms"])
+            g_end_ms = max(g_start_ms + 80, offset_ms + int(w["end_ms"]))
             all_word_timings.append(
                 {
-                    "text": w["text"],
-                    "start": round(running_offset_sec + float(w["start"]), 3),
-                    "end": round(running_offset_sec + float(w["end"]), 3),
+                    "word": w["word"],
+                    "start_ms": g_start_ms,
+                    "end_ms": g_end_ms,
+                    "text": w["word"],
+                    "start": round(g_start_ms / 1000.0, 3),
+                    "end": round(g_end_ms / 1000.0, 3),
                 }
             )
 
         clean_scene = {k: v for k, v in s.items() if not k.startswith("_")}
+        clean_scene["word_timings"] = [
+            {"word": w["word"], "start_ms": w["start_ms"], "end_ms": w["end_ms"]}
+            for w in norm_scene_wt
+        ]
+        clean_scene["wordTimings"] = norm_scene_wt
         clean_scene["durationInFrames"] = dur_frames
         clean_scene["duration_sec"] = round(dur_frames / STORYBOARD_FPS, 2)
         final_scenes.append(clean_scene)
@@ -856,6 +963,10 @@ def synthesize_storyboard_audio(
                 {
                     "audio_duration": total_sec,
                     "scene_count": len(final_scenes),
+                    "word_timings": [
+                        {"word": w["word"], "start_ms": w["start_ms"], "end_ms": w["end_ms"]}
+                        for w in all_word_timings
+                    ],
                     "words": all_word_timings,
                 },
                 indent=2,
@@ -961,6 +1072,16 @@ def render_video_remotion(
         scene_audio_tracks=scene_audio_tracks or None,
     )
 
+    norm_top_timings = normalize_word_timings(
+        word_timings,
+        fallback_text=str(script_payload.get("voiceover_script") or ""),
+        fallback_duration_sec=float(audio_duration or 0.0),
+    )
+    compact_top_timings = [
+        {"word": w["word"], "start_ms": w["start_ms"], "end_ms": w["end_ms"]}
+        for w in norm_top_timings
+    ]
+
     category = str(script_payload.get("category") or "AUSTRALIA").upper()
     props = {
         "article": {
@@ -982,7 +1103,8 @@ def render_video_remotion(
         "templateId": template_id,
         "cameraMotion": camera_motion,
         "category": category,
-        "wordTimings": word_timings,
+        "word_timings": compact_top_timings,
+        "wordTimings": norm_top_timings,
         "bgmFile": "sfx/bgm.wav" if bgm_path.is_file() else "",
         "bgmPreDucked": bgm_pre_ducked,
         "whooshFile": sfx_map.get("whoosh", ""),
@@ -1097,7 +1219,16 @@ def create_infographic_video(
         audio_duration = get_audio_duration(audio_file)
         if word_timings_path and Path(word_timings_path).is_file():
             loaded = json.loads(Path(word_timings_path).read_text(encoding="utf-8"))
-            word_timings = loaded.get("words", []) if isinstance(loaded, dict) else loaded
+            raw_loaded = (
+                loaded.get("word_timings") or loaded.get("words", [])
+                if isinstance(loaded, dict)
+                else loaded
+            )
+            word_timings = normalize_word_timings(
+                raw_loaded,
+                fallback_text=str(script_payload.get("voiceover_script") or ""),
+                fallback_duration_sec=audio_duration,
+            )
 
     article_payload = article or {
         "title": script_payload.get("hook", ""),

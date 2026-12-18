@@ -11,12 +11,18 @@ import {
 import { linearTiming, TransitionSeries } from "@remotion/transitions";
 import { SceneTransitionSfxLayer } from "../storyboard/SfxTriggers";
 import {
+  buildIndexedCaptionChunks,
+  getActiveWordIndex,
+  isSpeechActiveAtMs,
+  normalizeSceneWordTimings,
+} from "../storyboard/wordSync";
+import {
   getScenePalette,
   SfxFileMap,
   StoryboardScene,
   STYLE_GUIDE,
 } from "../storyboard/types";
-import { VisualMode, WordTiming } from "../types";
+import { VisualMode } from "../types";
 import {
   AnimatedBarRace,
   CardFanDeck,
@@ -52,39 +58,7 @@ export interface WidescreenStoryboardProps {
   dateLabel: string;
 }
 
-interface CaptionChunk {
-  words: WordTiming[];
-  start: number;
-  end: number;
-}
-
-function buildWidescreenChunks(words: WordTiming[]): CaptionChunk[] {
-  const chunks: CaptionChunk[] = [];
-  let cur: WordTiming[] = [];
-  let chars = 0;
-  for (const w of words) {
-    const nextChars = chars + w.text.length + (cur.length ? 1 : 0);
-    if (cur.length >= 7 || (cur.length >= 5 && nextChars > 46)) {
-      chunks.push({ words: cur, start: cur[0].start, end: cur[cur.length - 1].end });
-      cur = [w];
-      chars = w.text.length;
-    } else {
-      cur.push(w);
-      chars = nextChars;
-    }
-  }
-  if (cur.length) {
-    chunks.push({ words: cur, start: cur[0].start, end: cur[cur.length - 1].end });
-  }
-  for (let i = 0; i < chunks.length - 1; i++) {
-    if (chunks[i + 1].start - chunks[i].end < 0.35) {
-      chunks[i].end = chunks[i + 1].start;
-    }
-  }
-  return chunks;
-}
-
-/** Crisp, subtle widescreen lower-third word-by-word captions adapted to Navy or Alabaster scenes. */
+/** Crisp, subtle widescreen lower-third captions driven by exact `word_timings` active word indices. */
 const WidescreenLowerThirdCaptions: React.FC<{
   scene: StoryboardScene;
   isLight: boolean;
@@ -93,42 +67,31 @@ const WidescreenLowerThirdCaptions: React.FC<{
 }> = ({ scene, isLight, accent, accentFg }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const localTime = frame / fps;
+  const currentMs = (frame / fps) * 1000;
 
-  const chunks = useMemo(() => {
-    const words =
-      scene.wordTimings && scene.wordTimings.length > 0
-        ? scene.wordTimings
-        : scene.voiceover_text
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((text, idx, arr) => {
-              const dur = Math.max(3, scene.durationSec || scene.duration_sec || 18);
-              const per = dur / Math.max(1, arr.length);
-              return { text, start: idx * per, end: (idx + 1) * per };
-            });
-    return buildWidescreenChunks(words);
-  }, [scene]);
+  const { words, chunks } = useMemo(() => {
+    const normWords = normalizeSceneWordTimings(scene, fps);
+    return {
+      words: normWords,
+      chunks: buildIndexedCaptionChunks(normWords, 7, 46),
+    };
+  }, [scene, fps]);
 
-  const activeIdx = chunks.findIndex(
-    (c) => localTime >= c.start - 0.04 && localTime <= c.end + 0.14
+  const activeWordIdx = getActiveWordIndex(words, currentMs);
+  if (activeWordIdx < 0 || chunks.length === 0) return null;
+
+  const activeChunkIdx = chunks.findIndex((c) =>
+    c.words.some((w) => w.globalIndex === activeWordIdx)
   );
-  if (activeIdx < 0) return null;
+  if (activeChunkIdx < 0) return null;
 
-  const chunk = chunks[activeIdx];
-  const startF = Math.floor(chunk.start * fps);
+  const chunk = chunks[activeChunkIdx];
+  const startF = Math.floor((chunk.start_ms / 1000) * fps);
   const pop = spring({
     frame: Math.max(0, frame - startF),
     fps,
     config: { damping: 16, stiffness: 240, mass: 0.5 },
   });
-
-  let spokenIdx = 0;
-  for (let i = 0; i < chunk.words.length; i++) {
-    if (localTime >= chunk.words[i].start - 0.02) {
-      spokenIdx = i;
-    }
-  }
 
   return (
     <div
@@ -162,9 +125,16 @@ const WidescreenLowerThirdCaptions: React.FC<{
           transform: `scale(${0.95 + pop * 0.05})`,
         }}
       >
-        {chunk.words.map((w, idx) => {
-          const isSpoken = idx === spokenIdx;
-          const isPast = idx < spokenIdx;
+        {chunk.words.map((w) => {
+          const isSpoken = w.globalIndex === activeWordIdx;
+          const isPast = w.globalIndex < activeWordIdx;
+          const wordPop = isSpoken
+            ? spring({
+                frame: Math.max(0, frame - w.startFrame),
+                fps,
+                config: { damping: 13, stiffness: 270, mass: 0.45 },
+              })
+            : 0;
           const baseColor = isLight
             ? isPast
               ? STYLE_GUIDE.navy
@@ -174,7 +144,7 @@ const WidescreenLowerThirdCaptions: React.FC<{
             : "rgba(248, 250, 252, 0.74)";
           return (
             <span
-              key={`${activeIdx}-${idx}`}
+              key={`ws-cap-${activeChunkIdx}-${w.globalIndex}`}
               style={{
                 fontFamily: STYLE_GUIDE.fontBody,
                 fontWeight: 600,
@@ -185,9 +155,10 @@ const WidescreenLowerThirdCaptions: React.FC<{
                 background: isSpoken ? accent : "transparent",
                 color: isSpoken ? accentFg : baseColor,
                 display: "inline-block",
+                transform: isSpoken ? `scale(${(0.96 + wordPop * 0.06).toFixed(3)})` : undefined,
               }}
             >
-              {w.text}
+              {w.word}
             </span>
           );
         })}
@@ -209,14 +180,14 @@ const WidescreenSceneCanvas: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = getScenePalette(scene.bg_theme, scene.accent_color);
-  const localSec = frame / fps;
+  const currentMs = (frame / fps) * 1000;
+  const sceneWords = useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
 
-  const isSpeaking =
-    scene.wordTimings && scene.wordTimings.length > 0
-      ? scene.wordTimings.some(
-          (w) => localSec >= w.start - 0.05 && localSec <= w.end + 0.08
-        )
-      : localSec < (scene.durationSec || scene.duration_sec || 18);
+  const isSpeaking = isSpeechActiveAtMs(
+    sceneWords,
+    currentMs,
+    (scene.durationSec || scene.duration_sec || 18) * 1000
+  );
 
   const advProps = {
     scene,
@@ -378,10 +349,10 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
     const raw: Array<{ start: number; end: number }> = [];
     for (let i = 0; i < safeScenes.length; i++) {
       const baseSec = (sceneStarts[i] || 0) / fps;
-      for (const w of safeScenes[i].wordTimings || []) {
+      for (const w of normalizeSceneWordTimings(safeScenes[i], fps)) {
         raw.push({
-          start: Math.max(0, baseSec + w.start),
-          end: Math.max(baseSec + w.start + 0.08, baseSec + w.end),
+          start: Math.max(0, baseSec + w.startSec),
+          end: Math.max(baseSec + w.startSec + 0.08, baseSec + w.endSec),
         });
       }
     }

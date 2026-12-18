@@ -13,6 +13,11 @@ import {
   STYLE_GUIDE,
 } from "../storyboard/types";
 import { SfxTrigger } from "../storyboard/SfxTriggers";
+import {
+  findKeywordBeatFrame,
+  normalizeSceneWordTimings,
+  resolveItemBeatFrames,
+} from "../storyboard/wordSync";
 import { SamRig } from "./SamRig";
 
 export interface AdvancedModuleProps {
@@ -201,23 +206,47 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
 
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const baseStat = osd.secondary_stat || "65 pts";
+  const targetStat = osd.primary_stat || "90 pts";
+  const maxSyncF = Math.max(48, Math.floor(durationInFrames * 0.58));
+
+  // Word-synced beat triggers: gate opens on entry threshold mention; coins + roll-up fire on bonus/target mention
+  const gateStartFrame = findKeywordBeatFrame(
+    words,
+    [baseStat, "gate", "minimum", "threshold", "opens", "unlock"],
+    isVertical ? 10 : 18,
+    { minFrame: 4, maxFrame: Math.min(60, maxSyncF) }
+  );
+  const counterStartFrame = findKeywordBeatFrame(
+    words,
+    [targetStat, "bonus", "stack", "invite", "invitations", "points", "ninety", "eighty"],
+    Math.max(gateStartFrame + 6, isVertical ? 16 : 26),
+    { minFrame: Math.max(8, gateStartFrame + 2), maxFrame: maxSyncF }
+  );
+  const chipBeatFrames = resolveItemBeatFrames(
+    words,
+    (osd.items || []).slice(0, 3),
+    Math.max(18, counterStartFrame),
+    7,
+    Math.max(60, durationInFrames - 24)
+  );
+
   const gateOpen = spring({
-    frame: Math.max(0, frame - (isVertical ? 10 : 18)),
+    frame: Math.max(0, frame - gateStartFrame),
     fps,
     config: { damping: 14, stiffness: isVertical ? 115 : 90, mass: 1.0 },
   });
   const counterSpring = spring({
-    frame: Math.max(0, frame - (isVertical ? 16 : 26)),
+    frame: Math.max(0, frame - counterStartFrame),
     fps,
     config: { damping: 14, stiffness: isVertical ? 95 : 75, mass: 1.0 },
   });
 
-  const baseStat = osd.secondary_stat || "65 pts";
-  const targetStat = osd.primary_stat || "90 pts";
   const parsedBase = parseNum(baseStat);
   const parsedTarget = parseNum(targetStat);
 
@@ -230,7 +259,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
 
   const gateBarY = interpolate(gateOpen, [0, 1], [235, 76]);
 
-  const startBase = isVertical ? 14 : 22;
+  const startBase = Math.max(6, counterStartFrame - 2);
   const coinLaunches = [
     { startFrame: startBase, p0: [145, 376] as [number, number], ctrl: [345, 52] as [number, number], p2: [558, 276] as [number, number], label: "+5" },
     { startFrame: startBase + 10, p0: [155, 382] as [number, number], ctrl: [365, 80] as [number, number], p2: [558, 276] as [number, number], label: "+10" },
@@ -417,7 +446,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
           }}
         >
           {osd.items.slice(0, 3).map((item, i) => {
-            const pop = spring({ frame: Math.max(0, frame - 18 - i * 7), fps, config: { damping: 14, stiffness: 190 } });
+            const pop = spring({ frame: Math.max(0, frame - (chipBeatFrames[i] ?? 18 + i * 7)), fps, config: { damping: 14, stiffness: 190 } });
             return (
               <div
                 key={i}
@@ -446,7 +475,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
 
   const coinSfxLayer = sfxFiles ? (
     <>
-      <SfxTrigger from={isVertical ? 10 : 18} cue="data_tick" sfxFiles={sfxFiles} volume={0.11} durationInFrames={8} />
+      <SfxTrigger from={gateStartFrame} cue="data_tick" sfxFiles={sfxFiles} volume={0.11} durationInFrames={8} />
       {coinLaunches.map((coin, idx) => (
         <SfxTrigger
           key={`coin-sfx-${idx}`}
@@ -550,13 +579,29 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
       ? pinnedCities
       : [AUS_CITIES.sydney, AUS_CITIES.melbourne, AUS_CITIES.brisbane, AUS_CITIES.adelaide, AUS_CITIES.perth];
 
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const maxPinF = Math.max(52, Math.floor(durationInFrames * 0.62));
+  const pinBeatFrames = resolveItemBeatFrames(
+    words,
+    activeCities.map((c) => `${c.label} ${c.state}`),
+    8,
+    7,
+    maxPinF
+  );
+  const routeStartFrame = findKeywordBeatFrame(
+    words,
+    ["regional", "state", "pathway", "pathways", "route", "routes", "extra", "points"],
+    isVertical ? 12 : 20,
+    { minFrame: 6, maxFrame: maxPinF }
+  );
+
   const p = frame / Math.max(1, durationInFrames - 1);
   const mapZoom = interpolate(p, [0, 0.35, 0.78, 1], [0.96, 1.12, 1.18, 1.06]);
   const mapPanX = interpolate(p, [0, 0.4, 0.8, 1], [14, -32, -52, -18]);
   const mapPanY = interpolate(p, [0, 0.4, 0.8, 1], [8, -20, -28, -10]);
 
   const routeProgress = spring({
-    frame: Math.max(0, frame - (isVertical ? 12 : 20)),
+    frame: Math.max(0, frame - routeStartFrame),
     fps,
     config: { damping: 16, stiffness: isVertical ? 70 : 55, mass: 1.0 },
   });
@@ -672,9 +717,10 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
           );
         })}
 
-        {/* Bouncing Radar Pins + Ripple Rings */}
+        {/* Bouncing Radar Pins + Ripple Rings (anchored to spoken city timestamps) */}
         {activeCities.map((city, idx) => {
-          const drop = spring({ frame: Math.max(0, frame - 8 - idx * 7), fps, config: { damping: 9, stiffness: 210, mass: 0.7 } });
+          const pinFrame = pinBeatFrames[idx] ?? 8 + idx * 7;
+          const drop = spring({ frame: Math.max(0, frame - pinFrame), fps, config: { damping: 9, stiffness: 210, mass: 0.7 } });
           const ripplePhase = ((frame + idx * 14) % 42) / 42;
           const pinCol = idx === 0 ? STYLE_GUIDE.coral : STYLE_GUIDE.amber;
           return (
@@ -697,9 +743,9 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
   const mapSfxLayer = sfxFiles ? (
     <>
       {activeCities.slice(0, 4).map((_, idx) => (
-        <SfxTrigger key={`pin-sfx-${idx}`} from={8 + idx * 7} cue="pop" sfxFiles={sfxFiles} volume={0.10} durationInFrames={10} />
+        <SfxTrigger key={`pin-sfx-${idx}`} from={pinBeatFrames[idx] ?? 8 + idx * 7} cue="pop" sfxFiles={sfxFiles} volume={0.10} durationInFrames={10} />
       ))}
-      <SfxTrigger from={isVertical ? 36 : 44} cue="ding" sfxFiles={sfxFiles} volume={0.11} durationInFrames={18} />
+      <SfxTrigger from={routeStartFrame + 16} cue="ding" sfxFiles={sfxFiles} volume={0.11} durationInFrames={18} />
     </>
   ) : null;
 
@@ -819,7 +865,7 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
 
@@ -833,6 +879,27 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
           { label: "Age 40-44", value: "15 pts", numeric: 15, highlight: false },
           { label: "Age 45+", value: "0 pts", numeric: 0, highlight: false },
         ];
+
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const maxChartF = Math.max(60, Math.floor(durationInFrames * 0.78));
+  const milestoneFrames = resolveItemBeatFrames(
+    words,
+    rawItems,
+    6,
+    isVertical ? 10 : 14,
+    maxChartF
+  );
+  const peakIdx = Math.max(
+    1,
+    rawItems.findIndex((r) => r.highlight)
+  );
+  const peakItem = rawItems[peakIdx];
+  const peakBeatFrame = findKeywordBeatFrame(
+    words,
+    ["peak", "peaks", "highest", "maximum", peakItem?.label || "", peakItem?.value || ""],
+    milestoneFrames[peakIdx] ?? 24,
+    { minFrame: 10, maxFrame: maxChartF }
+  );
 
   const chartW = 860;
   const chartH = isVertical ? 540 : 440;
@@ -859,11 +926,28 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
   }
   const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
 
-  const drawProg = spring({
-    frame: Math.max(0, frame - 6),
+  // Smooth word-synced draw progression anchored to the spoken peak + final milestone frames
+  const drawStartF = Math.max(4, Math.min(milestoneFrames[0] ?? 6, Math.max(4, peakBeatFrame - 12)));
+  const drawEndF = Math.max(peakBeatFrame + 16, milestoneFrames[milestoneFrames.length - 1] ?? 54);
+  const peakRatio = peakIdx / Math.max(1, rawItems.length - 1);
+  const rawLinearProg =
+    frame <= drawStartF
+      ? 0
+      : frame <= peakBeatFrame
+      ? interpolate(frame, [drawStartF, Math.max(drawStartF + 1, peakBeatFrame)], [0, peakRatio], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      : interpolate(frame, [peakBeatFrame, Math.max(peakBeatFrame + 1, drawEndF)], [peakRatio, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        });
+  const springEase = spring({
+    frame: Math.max(0, frame - drawStartF),
     fps,
     config: { damping: 20, stiffness: isVertical ? 60 : 45, mass: 1.0 },
   });
+  const drawProg = Math.max(0, Math.min(1, rawLinearProg * 0.72 + springEase * 0.28));
   const pathApproxLen = 1400;
 
   const segFloat = drawProg * (pts.length - 1);
@@ -1018,19 +1102,12 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
     </div>
   );
 
-  const peakIdx = Math.max(
-    1,
-    rawItems.findIndex((r) => r.highlight)
-  );
-  const peakFrame = Math.round(
-    10 + (peakIdx / Math.max(1, rawItems.length - 1)) * (isVertical ? 26 : 34)
-  );
   const chartSfxLayer = sfxFiles ? (
     <>
-      {[10, 18, 26].map((fTick, idx) => (
+      {milestoneFrames.slice(0, 3).map((fTick, idx) => (
         <SfxTrigger key={`tick-sfx-${idx}`} from={fTick} cue="data_tick" sfxFiles={sfxFiles} volume={0.09} durationInFrames={6} />
       ))}
-      <SfxTrigger from={peakFrame} cue="ding" sfxFiles={sfxFiles} volume={0.13} durationInFrames={18} />
+      <SfxTrigger from={peakBeatFrame} cue="ding" sfxFiles={sfxFiles} volume={0.13} durationInFrames={18} />
     </>
   ) : null;
 
@@ -1093,12 +1170,21 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
   const items = (osd.items || []).slice(0, 4);
   const maxVal = Math.max(1, ...items.map((it) => Number(it.numeric) || 0));
   const shimmerX = interpolate((frame * 9) % 1100, [0, 1100], [-220, 960]);
+
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const barBeatFrames = resolveItemBeatFrames(
+    words,
+    items,
+    6,
+    8,
+    Math.max(54, Math.floor(durationInFrames * 0.72))
+  );
 
   const barsCard = (
     <div
@@ -1117,13 +1203,14 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
       }}
     >
       {items.map((item, idx) => {
+        const barStartF = barBeatFrames[idx] ?? 6 + idx * 8;
         const barElastic = spring({
-          frame: Math.max(0, frame - 6 - idx * 8),
+          frame: Math.max(0, frame - barStartF),
           fps,
           config: { damping: 8.5, stiffness: 135, mass: 0.8 },
         });
         const rollupProg = spring({
-          frame: Math.max(0, frame - 6 - idx * 8),
+          frame: Math.max(0, frame - barStartF),
           fps,
           config: { damping: 18, stiffness: 90 },
         });
@@ -1200,9 +1287,9 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
   const barSfxLayer = sfxFiles ? (
     <>
       {items.map((_, idx) => (
-        <SfxTrigger key={`bar-sfx-${idx}`} from={6 + idx * 8} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
+        <SfxTrigger key={`bar-sfx-${idx}`} from={barBeatFrames[idx] ?? 6 + idx * 8} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
       ))}
-      <SfxTrigger from={20 + winnerIdx * 8} cue="ding" sfxFiles={sfxFiles} volume={0.12} durationInFrames={18} />
+      <SfxTrigger from={(barBeatFrames[winnerIdx] ?? 20 + winnerIdx * 8) + 12} cue="ding" sfxFiles={sfxFiles} volume={0.12} durationInFrames={18} />
     </>
   ) : null;
 
@@ -1263,10 +1350,19 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
   const cards = (osd.items || []).slice(0, 3);
+
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const cardBeatFrames = resolveItemBeatFrames(
+    words,
+    cards,
+    6,
+    9,
+    Math.max(54, Math.floor(durationInFrames * 0.7))
+  );
 
   const deckBody = (
     <div
@@ -1283,7 +1379,7 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
     >
       {cards.map((card, idx) => {
         const flip = spring({
-          frame: Math.max(0, frame - 6 - idx * 9),
+          frame: Math.max(0, frame - (cardBeatFrames[idx] ?? 6 + idx * 9)),
           fps,
           config: { damping: 12, stiffness: 145, mass: 0.75 },
         });
@@ -1394,7 +1490,7 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
       {cards.map((card, idx) => (
         <SfxTrigger
           key={`deck-sfx-${idx}`}
-          from={6 + idx * 9}
+          from={cardBeatFrames[idx] ?? 6 + idx * 9}
           cue={card.highlight ? "coin_chime" : "pop"}
           sfxFiles={sfxFiles}
           volume={card.highlight ? 0.12 : 0.10}
@@ -1454,19 +1550,43 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
   const propFocus = String(osd.prop_focus || "passport_stamp").toLowerCase();
 
-  const stampSlam = spring({ frame: Math.max(0, frame - (isVertical ? 14 : 24)), fps, config: { damping: 9, stiffness: 260, mass: 0.7 } });
-  const inkRing = Math.max(0, Math.min(1, (frame - (isVertical ? 18 : 28)) / 22));
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const maxPropF = Math.max(54, Math.floor(durationInFrames * 0.65));
+  const propKeywords =
+    propFocus === "gavel"
+      ? ["law", "fine", "fines", "court", "ban", "rule", "rules", "penalty", "ruling"]
+      : propFocus === "spinning_coin"
+      ? ["dollar", "dollars", "save", "savings", "cost", "rate", "money", "super", "tax", "bonus"]
+      : propFocus === "ticking_clock"
+      ? ["time", "deadline", "month", "months", "year", "years", "wait", "waiting", "fast"]
+      : ["grant", "granted", "approved", "visa", "passport", "pr", "residency", "permanent", "boost", "extra"];
+  const stampBeatFrame = findKeywordBeatFrame(
+    words,
+    propKeywords,
+    propFocus === "gavel" ? 14 : isVertical ? 14 : 24,
+    { minFrame: 6, maxFrame: maxPropF }
+  );
+  const boosterBeatFrames = resolveItemBeatFrames(
+    words,
+    (osd.items || []).slice(0, 3),
+    8,
+    8,
+    Math.max(58, Math.floor(durationInFrames * 0.72))
+  );
+
+  const stampSlam = spring({ frame: Math.max(0, frame - stampBeatFrame), fps, config: { damping: 9, stiffness: 260, mass: 0.7 } });
+  const inkRing = Math.max(0, Math.min(1, (frame - (stampBeatFrame + 4)) / 22));
   const coinSpinX = Math.max(0.24, Math.abs(Math.cos(frame * 0.14)));
   const planeT = Math.min(1, frame / (isVertical ? 65 : 90));
   const [px, py] = quadBezier(planeT, [36, 158], [290, 12], [540, 86]);
   const minuteAngle = frame * 3.8;
   const hourAngle = frame * 0.45;
-  const gavelSwing = -35 + spring({ frame: Math.max(0, frame - 14), fps, config: { damping: 8, stiffness: 240 } }) * 42;
+  const gavelSwing = -35 + spring({ frame: Math.max(0, frame - stampBeatFrame), fps, config: { damping: 8, stiffness: 240 } }) * 42;
 
   const propTheater = (
     <div
@@ -1525,7 +1645,7 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
               <text x="148" y="280" textAnchor="middle" fill="#F8FAFC" fontSize="20" fontWeight="700" letterSpacing="5" fontFamily={STYLE_GUIDE.fontHeading}>
                 PASSPORT
               </text>
-              {frame >= (isVertical ? 18 : 28) && (
+              {frame >= stampBeatFrame + 4 && (
                 <circle cx="152" cy="202" r={24 + inkRing * 120} stroke={STYLE_GUIDE.mint} strokeWidth={6 * (1 - inkRing) + 1} fill="none" opacity={1 - inkRing} />
               )}
               <g transform={`translate(152, 202) rotate(-14) scale(${interpolate(stampSlam, [0, 1], [2.2, 1.0]).toFixed(3)})`} opacity={stampSlam}>
@@ -1548,7 +1668,7 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
   const boosterList = (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       {(osd.items || []).slice(0, 3).map((item, idx) => {
-        const snap = spring({ frame: Math.max(0, frame - 8 - idx * 8), fps, config: { damping: 12, stiffness: 210 } });
+        const snap = spring({ frame: Math.max(0, frame - (boosterBeatFrames[idx] ?? 8 + idx * 8)), fps, config: { damping: 12, stiffness: 210 } });
         return (
           <div
             key={idx}
@@ -1589,13 +1709,11 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
       : propFocus === "ticking_clock"
       ? "data_tick"
       : "stamp_thud";
-  const propTriggerFrame =
-    propFocus === "gavel" ? 16 : isVertical ? 14 : 24;
   const propSfxLayer = sfxFiles ? (
     <>
-      <SfxTrigger from={propTriggerFrame} cue={propCue} sfxFiles={sfxFiles} volume={propCue === "stamp_thud" ? 0.20 : 0.13} durationInFrames={20} />
+      <SfxTrigger from={stampBeatFrame} cue={propCue} sfxFiles={sfxFiles} volume={propCue === "stamp_thud" ? 0.20 : 0.13} durationInFrames={20} />
       {(osd.items || []).slice(0, 3).map((_, idx) => (
-        <SfxTrigger key={`boost-sfx-${idx}`} from={8 + idx * 8} cue="pop" sfxFiles={sfxFiles} volume={0.09} durationInFrames={10} />
+        <SfxTrigger key={`boost-sfx-${idx}`} from={boosterBeatFrames[idx] ?? 8 + idx * 8} cue="pop" sfxFiles={sfxFiles} volume={0.09} durationInFrames={10} />
       ))}
     </>
   ) : null;
@@ -1661,24 +1779,39 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
   const osd = scene.on_screen_data;
   const nodes = (osd.items || []).slice(0, 4);
 
-  const railProg = spring({
-    frame: Math.max(0, frame - 6),
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const nodeBeatFrames = resolveItemBeatFrames(
+    words,
+    nodes,
+    isVertical ? 10 : 12,
+    isVertical ? 10 : 14,
+    Math.max(60, Math.floor(durationInFrames * 0.76))
+  );
+  const railStartF = Math.max(4, (nodeBeatFrames[0] ?? 8) - 4);
+  const railEndF = Math.max(railStartF + 24, nodeBeatFrames[nodeBeatFrames.length - 1] ?? 52);
+  const railLinear = interpolate(frame, [railStartF, railEndF], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const railSpring = spring({
+    frame: Math.max(0, frame - railStartF),
     fps,
     config: { damping: 18, stiffness: isVertical ? 65 : 50, mass: 1.0 },
   });
+  const railProg = Math.max(0, Math.min(1, railLinear * 0.65 + railSpring * 0.35));
 
   const timelineSfxLayer = sfxFiles ? (
     <>
-      <SfxTrigger from={6} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
+      <SfxTrigger from={railStartF} cue="data_tick" sfxFiles={sfxFiles} volume={0.10} durationInFrames={6} />
       {nodes.map((node, idx) => (
         <SfxTrigger
           key={`tl-sfx-${idx}`}
-          from={(isVertical ? 10 : 12) + idx * (isVertical ? 10 : 14)}
+          from={nodeBeatFrames[idx] ?? (isVertical ? 10 : 12) + idx * (isVertical ? 10 : 14)}
           cue={node.highlight ? "ding" : "pop"}
           sfxFiles={sfxFiles}
           volume={node.highlight ? 0.12 : 0.09}
@@ -1741,7 +1874,7 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
           </svg>
 
           {nodes.map((node, idx) => {
-            const pop = spring({ frame: Math.max(0, frame - 10 - idx * 10), fps, config: { damping: 12, stiffness: 200 } });
+            const pop = spring({ frame: Math.max(0, frame - (nodeBeatFrames[idx] ?? 10 + idx * 10)), fps, config: { damping: 12, stiffness: 200 } });
             return (
               <div
                 key={idx}
@@ -1850,7 +1983,7 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
 
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(2, nodes.length)}, 1fr)`, gap: 28, height: "100%", position: "relative", zIndex: 8 }}>
           {nodes.map((node, idx) => {
-            const pop = spring({ frame: Math.max(0, frame - 12 - idx * 14), fps, config: { damping: 11, stiffness: 195 } });
+            const pop = spring({ frame: Math.max(0, frame - (nodeBeatFrames[idx] ?? 12 + idx * 14)), fps, config: { damping: 11, stiffness: 195 } });
             const isTop = idx % 2 === 0;
             return (
               <div key={idx} style={{ display: "flex", flexDirection: "column", justifyContent: isTop ? "flex-start" : "flex-end", alignItems: "center", position: "relative" }}>
