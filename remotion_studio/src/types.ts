@@ -47,6 +47,26 @@ export type StickerMotion =
   | "bounce_pop"
   | "shake_alert";
 
+export type BrandCategory =
+  | "BREAKING"
+  | "FINANCE"
+  | "VISA_LAW"
+  | "WEATHER"
+  | "AUSTRALIA";
+
+export type ReelTemplateId =
+  | "breaking_desk"
+  | "finance_data"
+  | "paper_collage"
+  | "modern_split";
+
+export type CameraMotion =
+  | "zoom-in"
+  | "zoom-out"
+  | "pan-left"
+  | "pan-right"
+  | "wipe-up";
+
 export interface StickerCue {
   trigger_word: string;
   scene_type: CartoonSceneType;
@@ -85,13 +105,17 @@ export interface ArticleInfo {
 }
 
 export interface GeneratedPayload {
+  category?: BrandCategory | string;
   hook: string;
   voiceover_script: string;
+  key_takeaway?: string;
+  broll_keywords?: string[];
   slides: InfographicSlide[];
   cta_question?: string;
   fb_caption: string;
   yt_title: string;
   yt_description: string;
+  hashtags?: string[];
 }
 
 export interface OzUnpackedProps extends Record<string, unknown> {
@@ -100,6 +124,11 @@ export interface OzUnpackedProps extends Record<string, unknown> {
   audioDuration: number;
   audioFile: string;
   newsPhotoFile?: string;
+  brollFile?: string;
+  brollTier?: number;
+  templateId?: ReelTemplateId;
+  cameraMotion?: CameraMotion;
+  category?: BrandCategory | string;
   wordTimings: WordTiming[];
   bgmFile?: string;
   whooshFile: string;
@@ -108,12 +137,21 @@ export interface OzUnpackedProps extends Record<string, unknown> {
 }
 
 export const COLORS = {
+  obsidian: "#070709",
   bgNavy: "#0F172A",
   bgDeep: "#070C18",
+  paperLight: "#F4F1EA",
+  inkBlack: "#0F172A",
   surfaceSlate: "#1E293B",
   surfaceCard: "rgba(30, 41, 59, 0.88)",
   surfaceDark: "rgba(15, 23, 42, 0.92)",
   borderSlate: "rgba(148, 163, 184, 0.26)",
+  breakingRed: "#E50914",
+  financeGold: "#D4AF37",
+  financeGoldBright: "#F3D77A",
+  visaBlue: "#2563EB",
+  visaBlueBright: "#60A5FA",
+  champagne: "#F7E7CE",
   teal: "#14B8A6",
   tealBright: "#2DD4BF",
   tealGlow: "rgba(20, 184, 166, 0.36)",
@@ -135,6 +173,7 @@ export const FONTS = {
 export const FPS = 30;
 export const WIDTH = 1080;
 export const HEIGHT = 1920;
-export const INTRO_FRAMES = 45; // 1.5s pattern-interrupt hook
+export const HOOK_PHOTO_FRAMES = 120; // 0-4.0s real article photo hook
+export const INTRO_FRAMES = 45; // 1.5s kinetic headline slam
 export const OUTRO_FRAMES = 60; // 2.0s engagement CTA outro
-export const TRANSITION_FRAMES = 10; // 0.33s snappy viral transition
+export const TRANSITION_FRAMES = 10; // 0.33s snappy transition

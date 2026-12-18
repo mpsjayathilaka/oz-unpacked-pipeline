@@ -1,11 +1,13 @@
 import React, { useMemo } from "react";
 import { spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { COLORS, FONTS, WordTiming } from "../types";
+import { COLORS, FONTS, ReelTemplateId, WordTiming } from "../types";
 
 interface KineticCaptionsProps {
   wordTimings: WordTiming[];
   scriptFallback: string;
   audioDuration: number;
+  templateId?: ReelTemplateId;
+  accentColor?: string;
 }
 
 interface CaptionChunk {
@@ -33,7 +35,7 @@ function groupWordsIntoChunks(words: WordTiming[]): CaptionChunk[] {
 
   for (const w of words) {
     const projected = charCount + w.text.length + (current.length > 0 ? 1 : 0);
-    // Keep chunks punchy (3-4 words) so centered lower-third captions stay single-line & legible
+    // Keep chunks punchy (3-4 words) for clean high-retention lower-third captions
     if (current.length >= 4 || (current.length >= 3 && projected > 24)) {
       chunks.push({
         words: current,
@@ -69,6 +71,8 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
   wordTimings,
   scriptFallback,
   audioDuration,
+  templateId = "modern_split",
+  accentColor,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -82,7 +86,7 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
     return groupWordsIntoChunks(words);
   }, [wordTimings, scriptFallback, audioDuration]);
 
-  // Hide captions automatically during the 2-second CTA outro after voiceover ends
+  // Hide captions cleanly during the 2-second CTA outro after voiceover ends
   if (currentTime > audioDuration + 0.08) return null;
 
   const activeIndex = chunks.findIndex(
@@ -99,7 +103,6 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
     config: { damping: 14, stiffness: 250, mass: 0.55 },
   });
 
-  // Strictly highlight a single currently spoken word at a time
   let activeWordIdx = 0;
   for (let i = 0; i < activeChunk.words.length; i++) {
     if (currentTime >= activeChunk.words[i].start - 0.02) {
@@ -107,18 +110,52 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
     }
   }
 
+  const isLight = templateId === "paper_collage";
+  const highlightBg =
+    accentColor ||
+    (templateId === "breaking_desk"
+      ? COLORS.breakingRed
+      : templateId === "finance_data"
+      ? COLORS.financeGold
+      : templateId === "paper_collage"
+      ? COLORS.visaBlue
+      : COLORS.amber);
+
+  const highlightTextColor =
+    templateId === "breaking_desk" || templateId === "paper_collage"
+      ? COLORS.white
+      : COLORS.obsidian;
+
+  const pillBg = isLight
+    ? "rgba(255, 255, 255, 0.96)"
+    : templateId === "modern_split"
+    ? "rgba(9, 13, 22, 0.88)"
+    : "rgba(7, 7, 9, 0.88)";
+
+  const pillBorder = isLight
+    ? `2.5px solid ${COLORS.inkBlack}`
+    : templateId === "finance_data"
+    ? "2px solid rgba(212, 175, 55, 0.55)"
+    : templateId === "breaking_desk"
+    ? "2px solid rgba(229, 9, 20, 0.55)"
+    : "2px solid rgba(20, 184, 166, 0.48)";
+
+  const pillShadow = isLight
+    ? "6px 6px 0px rgba(15, 23, 42, 0.92)"
+    : "0 14px 36px rgba(0, 0, 0, 0.65)";
+
   return (
     <div
       style={{
         position: "absolute",
         left: 44,
-        right: 124, // Clears right 124px Shorts/Reels icons
-        top: 688, // Positioned cleanly between Top Hero Box (y=676) and KEY FACT Card (y=842), ~1,100px above bottom!
-        height: 142,
+        right: 132, // Strictly clears right-side Reels/Shorts action buttons
+        top: 1152, // Lower-third safe zone, right above the compact Key Fact/Takeaway card
+        height: 162,
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        zIndex: 34,
+        zIndex: 36,
         pointerEvents: "none",
       }}
     >
@@ -130,12 +167,12 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
           alignItems: "center",
           gap: "6px 12px",
           padding: "16px 26px",
-          borderRadius: 24,
-          background: "rgba(7, 12, 24, 0.95)",
-          border: `2.5px solid rgba(20, 184, 166, 0.70)`,
-          boxShadow: "0 14px 36px rgba(0, 0, 0, 0.65), 0 0 24px rgba(20, 184, 166, 0.24)",
-          transform: `scale(${0.92 + chunkPop * 0.08})`,
-          maxWidth: 912,
+          borderRadius: isLight ? 18 : 24,
+          background: pillBg,
+          border: pillBorder,
+          boxShadow: pillShadow,
+          transform: `scale(${0.93 + chunkPop * 0.07})`,
+          maxWidth: 904,
         }}
       >
         {activeChunk.words.map((w, idx) => {
@@ -149,7 +186,15 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
                 config: { damping: 9, stiffness: 320, mass: 0.45 },
               })
             : 0;
-          const wordScale = isSpoken ? 1.0 + wordPop * 0.1 : 1.0;
+          const wordScale = isSpoken ? 1.0 + wordPop * 0.09 : 1.0;
+
+          const baseTextColor = isLight
+            ? isPast
+              ? COLORS.inkBlack
+              : "rgba(15, 23, 42, 0.72)"
+            : isPast
+            ? COLORS.white
+            : "rgba(248, 250, 252, 0.76)";
 
           return (
             <span
@@ -157,17 +202,12 @@ export const KineticCaptions: React.FC<KineticCaptionsProps> = ({
               style={{
                 fontFamily: FONTS.body,
                 fontWeight: 800,
-                fontSize: 41,
+                fontSize: 42,
                 lineHeight: 1.12,
                 padding: isSpoken ? "4px 14px" : "4px 5px",
-                borderRadius: 14,
-                background: isSpoken ? COLORS.amber : "transparent",
-                color: isSpoken
-                  ? COLORS.bgNavy
-                  : isPast
-                  ? COLORS.white
-                  : "rgba(248, 250, 252, 0.78)",
-                boxShadow: isSpoken ? `0 0 20px ${COLORS.amberGlow}` : "none",
+                borderRadius: 12,
+                background: isSpoken ? highlightBg : "transparent",
+                color: isSpoken ? highlightTextColor : baseTextColor,
                 transform: `scale(${wordScale})`,
                 display: "inline-block",
               }}

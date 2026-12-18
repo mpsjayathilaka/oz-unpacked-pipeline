@@ -110,7 +110,7 @@ def run_pipeline() -> int:
     )
     logger.info("Saved generated script & metadata to %s.", METADATA_FILE)
 
-    # 3. Synthesize Australian voiceover (+ word_timings.json) & render Remotion MP4
+    # 3. Synthesize Australian voiceover (<55.5s cap), rotate template/motion, fetch 3-tier B-roll & render MP4
     render_info = create_infographic_video(
         script_payload=script_payload,
         source_name=article["source"],
@@ -118,10 +118,14 @@ def run_pipeline() -> int:
         output_video_path=OUTPUT_VIDEO_FILE,
         word_timings_path=WORD_TIMINGS_FILE,
         article=article,
+        persist_state=not dry_run,
     )
 
     metadata_dump["audio_duration"] = render_info["audio_duration"]
     metadata_dump["word_timings"] = render_info["word_timings"]
+    metadata_dump["template_id"] = render_info.get("template_id")
+    metadata_dump["camera_motion"] = render_info.get("camera_motion")
+    metadata_dump["broll"] = render_info.get("broll")
     Path(METADATA_FILE).write_text(
         json.dumps(metadata_dump, indent=2, ensure_ascii=False),
         encoding="utf-8",

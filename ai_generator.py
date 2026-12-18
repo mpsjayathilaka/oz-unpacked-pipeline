@@ -228,20 +228,38 @@ class InfographicSlide(BaseModel):
 
 
 class VideoScriptPayload(BaseModel):
+    category: str = Field(
+        default="AUSTRALIA",
+        description=(
+            "Strictly ONE of: 'BREAKING', 'FINANCE', 'VISA_LAW', 'WEATHER', or 'AUSTRALIA'."
+        ),
+    )
     hook: str = Field(
         description="Punchy 1-line cover headline (strictly max 7 words)."
     )
     voiceover_script: str = Field(
         description=(
-            "30 to 45 second engaging, conversational Australian-style news "
-            "breakdown (approx. 80 to 105 words). Plain spoken text only, no "
-            "stage directions, no emojis, no markdown."
+            "Punchy 35 to 55 second (hard cap 58s) conversational Australian news breakdown "
+            "(approx. 90 to 130 words) focusing ONLY on the top 2-3 most important facts plus "
+            "the key takeaway. Plain spoken text only, no stage directions, no emojis, no markdown."
         )
+    )
+    key_takeaway: str = Field(
+        default="",
+        description="Crisp 1-line bottom-line takeaway for everyday Australians (strictly max 12 words).",
+    )
+    broll_keywords: List[str] = Field(
+        default_factory=list,
+        description=(
+            "2 to 3 short, concrete visual English B-roll stock-video search phrases (2-3 words each, "
+            "e.g. ['sydney skyline', 'police lights night', 'australian currency']). "
+            "No abstract buzzwords and no publisher names."
+        ),
     )
     slides: List[InfographicSlide] = Field(
         min_length=3,
         max_length=4,
-        description="Array of 3 to 4 visual-first motion-graphics scenes.",
+        description="Array of 3 crisp editorial fact scenes matching the top 2-3 facts + takeaway.",
     )
     cta_question: str = Field(
         description=(
@@ -463,13 +481,76 @@ def _infer_reel_category(article: Dict[str, Any], slides: List[Dict[str, Any]]) 
     return "AUSTRALIA"
 
 
+VALID_REEL_CATEGORIES = {"BREAKING", "FINANCE", "VISA_LAW", "WEATHER", "AUSTRALIA"}
+MAX_REEL_VOICEOVER_WORDS = 136  # ~52-55s at +2% TTS rate -> hard cap <= 58s including 2s outro
+
+_DEFAULT_BROLL_BY_CATEGORY: Dict[str, List[str]] = {
+    "BREAKING": ["sydney skyline night", "emergency lights city", "australia cityscape"],
+    "FINANCE": ["australian currency", "sydney skyline", "financial district"],
+    "VISA_LAW": ["airport terminal", "courthouse building", "melbourne city street"],
+    "WEATHER": ["storm clouds rain", "ocean waves storm", "australia sky clouds"],
+    "AUSTRALIA": ["sydney harbour", "melbourne street", "australian city"],
+}
+
+
+def _clamp_voiceover_for_cap(script_text: str, max_words: int = MAX_REEL_VOICEOVER_WORDS) -> str:
+    """Keep voiceover cleanly within ~35-55s (hard cap <=58s total Reel) at sentence boundaries."""
+    words = script_text.split()
+    if len(words) <= max_words:
+        return script_text
+    sentences = re.split(r"(?<=[.!?])\s+", script_text)
+    kept: List[str] = []
+    count = 0
+    for sent in sentences:
+        sw = sent.split()
+        if not sw:
+            continue
+        if count + len(sw) > max_words and kept:
+            break
+        kept.append(sent)
+        count += len(sw)
+    result = " ".join(kept).strip()
+    if len(result.split()) > max_words:
+        result = " ".join(result.split()[:max_words]).rstrip(",;:-") + "."
+    return result
+
+
+def _normalize_broll_keywords(raw_keywords: Any, category: str) -> List[str]:
+    """Return 2-3 clean, concrete, visual English B-roll search phrases (no publisher names)."""
+    banned = {"abc", "sbs", "news", "source", "credit", "oz unpacked", "ozunpacked", "http", "www"}
+    cleaned: List[str] = []
+    seen = set()
+    for item in (raw_keywords or []):
+        phrase = re.sub(r"[^A-Za-z0-9\s-]+", " ", str(item or "").lower())
+        phrase = " ".join(phrase.split()[:4]).strip()
+        if not phrase or len(phrase) < 4:
+            continue
+        if any(b in phrase for b in banned):
+            continue
+        if phrase not in seen:
+            seen.add(phrase)
+            cleaned.append(phrase)
+        if len(cleaned) >= 3:
+            break
+
+    fallbacks = _DEFAULT_BROLL_BY_CATEGORY.get(category, _DEFAULT_BROLL_BY_CATEGORY["AUSTRALIA"])
+    for fb in fallbacks:
+        if len(cleaned) >= 2:
+            break
+        if fb not in seen:
+            cleaned.append(fb)
+            seen.add(fb)
+    return cleaned[:3]
+
+
 def _normalize_payload(data: Dict[str, Any], article: Dict[str, str]) -> Dict[str, Any]:
-    """Enforce hard length, narration polish, zero source links, and rotated smart hashtags."""
+    """Enforce hard <58s cap, narration polish, zero source links, B-roll keywords, and rotated smart hashtags."""
     hook_words = data.get("hook", "").split()
     if len(hook_words) > 7:
         data["hook"] = " ".join(hook_words[:7])
 
-    data["voiceover_script"] = polish_narration_for_voiceover(data.get("voiceover_script") or "")
+    polished_vo = polish_narration_for_voiceover(data.get("voiceover_script") or "")
+    data["voiceover_script"] = _clamp_voiceover_for_cap(polished_vo, max_words=MAX_REEL_VOICEOVER_WORDS)
 
     yt_title = (data.get("yt_title") or article["title"]).strip()
     if "#shorts" not in yt_title.lower():
@@ -481,11 +562,19 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, str]) -> Dict[st
         yt_title = f"{base[: 79 - len(suffix)].rstrip()}{suffix}"
     data["yt_title"] = yt_title
 
-    raw_slides = (data.get("slides") or [])[:4]
+    raw_slides = (data.get("slides") or [])[:3]
     data["slides"] = [_normalize_slide(s, idx) for idx, s in enumerate(raw_slides)]
 
-    category = _infer_reel_category(article, data["slides"])
+    raw_cat = re.sub(r"[^A-Z_]+", "_", str(data.get("category") or "").strip().upper()).strip("_")
+    category = raw_cat if raw_cat in VALID_REEL_CATEGORIES else _infer_reel_category(article, data["slides"])
     data["category"] = category
+
+    raw_takeaway = str(data.get("key_takeaway") or "").strip()
+    if not raw_takeaway and data["slides"]:
+        last_slide = data["slides"][-1]
+        raw_takeaway = last_slide.get("subtext") or last_slide.get("key_stat_or_point") or ""
+    data["key_takeaway"] = _clamp_words(strip_source_and_credit_links(raw_takeaway), 12)
+    data["broll_keywords"] = _normalize_broll_keywords(data.get("broll_keywords"), category)
 
     raw_fb = str(data.get("fb_caption") or "")
     raw_yt = str(data.get("yt_description") or "")
@@ -559,8 +648,9 @@ You are the lead scriptwriter and motion-graphics creative director for "Oz Unpa
 a high-energy, visual-first Vox/Kurzgesagt-style Australian news explainer on Facebook Reels
 and YouTube Shorts.
 
-Turn the following Australian news article into a punchy 30-42 second vertical
-motion-graphics video script with full-frame visual scenes, floating tags, and host reactions.
+Turn the following Australian news article into a tight, high-retention **35 to 55 second**
+(strictly under 58 seconds!) editorial vertical Reel/Short focusing ONLY on the **top 2–3 most
+important facts plus the key takeaway** for everyday Australians.
 
 PUBLISHED: {article.get("published", "Recent")}
 HEADLINE: {article.get("title", "")}
@@ -571,15 +661,20 @@ STRICT GUIDELINES:
 1. Accuracy first: Stick strictly to facts present in the headline and excerpt.
    NEVER invent statistics, dollar figures, percentages, dates, or quotes.
    If no real number exists for a slide, leave `stat_value` as "".
-2. Visual-first & zero empty space: Every slide must drive rich, relevant visuals!
+2. `category`: Classify strictly as ONE of: `"BREAKING"`, `"FINANCE"`, `"VISA_LAW"`, `"WEATHER"`, or `"AUSTRALIA"`.
 3. `hook`: Ultra-punchy cover headline (strictly max 7 words).
-4. `voiceover_script`: 75 to 100 words (~28-38 seconds spoken aloud). Write crisp, natural,
-   modern Australian broadcast English (warm and conversational, zero cringey clichés or stiff
-   press-release jargon). Use short punchy sentences (8-16 words each) with natural commas and
-   full stops so the voiceover breathes smoothly. End with "Follow Oz Unpacked for your daily
-   Australian news." Plain spoken text only—no stage directions, no brackets, no bullet points,
-   no emojis, no hashtags.
-5. `slides`: Exactly 3 or 4 scenes matching the chronological flow of `voiceover_script`:
+4. `voiceover_script`: **STRICT WORD COUNT: 95 to 128 spoken words** (~36–52 seconds spoken
+   aloud; NEVER shorter than 90 words and NEVER over 132 words / 55s). Cover the hook, the
+   top 2–3 concrete facts (specific locations, numbers, who is affected), and the clear
+   bottom-line takeaway for everyday Australians—zero fluff. Write crisp, natural, modern
+   Australian broadcast English with short punchy sentences (8–16 words each) and natural
+   commas/full stops. End with "Follow Oz Unpacked for your daily Australian news." Plain
+   spoken text only—no stage directions, no brackets, no bullet points, no emojis, no hashtags.
+5. `key_takeaway`: Crisp 1-line bottom-line takeaway for everyday Aussies (strictly max 12 words).
+6. `broll_keywords`: Provide 2 to 3 short, concrete, filmable English B-roll stock-video search
+   phrases (2–3 words each, e.g. `["sydney skyline", "police lights night", "australian currency"]`).
+   Focus on real visual scenes—NO abstract jargon and NO news outlet names.
+7. `slides`: Exactly 3 tight editorial scenes (Fact 1, Fact 2, Key Takeaway) synced to `voiceover_script`:
    - `title`: 2 to 4 words MAX (bold visual header)
    - `key_stat_or_point`: Max 5 words (short bold headline)
    - `subtext`: Strictly max 11 words (crisp 1-line context)

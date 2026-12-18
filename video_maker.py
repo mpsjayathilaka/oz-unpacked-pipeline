@@ -26,7 +26,15 @@ import edge_tts
 import requests
 from PIL import Image
 
+from broll_fetcher import (
+    DEFAULT_ROTATION_STATE_FILE,
+    DEFAULT_USED_BROLL_FILE,
+    fetch_broll_clip,
+    select_reel_template_and_motion,
+)
 from news_fetcher import BROWSER_HEADERS
+
+MAX_VOICEOVER_SECONDS = 55.5  # Guarantees total Reel <= 58s including 2s CTA outro
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +168,39 @@ def generate_voiceover(
         raise RuntimeError(f"edge-tts failed to create a valid audio file at {out_path}")
 
     duration = get_audio_duration(out_path)
+
+    # Hard cap guard: keep spoken voiceover <= 55.5s so total Reel never exceeds 58s
+    if duration > MAX_VOICEOVER_SECONDS:
+        speed_factor = min(1.18, duration / MAX_VOICEOVER_SECONDS)
+        tmp_fast = out_path.with_suffix(".fast.mp3")
+        cmd = [
+            _find_binary("ffmpeg"),
+            "-y",
+            "-i",
+            str(out_path),
+            "-filter:a",
+            f"atempo={speed_factor:.4f}",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+            str(tmp_fast),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0 and tmp_fast.is_file() and tmp_fast.stat().st_size > 0:
+            tmp_fast.replace(out_path)
+            duration = get_audio_duration(out_path)
+            for wt in word_timings:
+                wt["start"] = round(float(wt["start"]) / speed_factor, 3)
+                wt["end"] = round(float(wt["end"]) / speed_factor, 3)
+            logger.info(
+                "Applied %.2fx tempo cap to keep voiceover under %.1fs (new duration: %.2fs).",
+                speed_factor,
+                MAX_VOICEOVER_SECONDS,
+                duration,
+            )
+        elif tmp_fast.exists():
+            tmp_fast.unlink(missing_ok=True)
 
     if word_timings_path:
         wt_path = Path(word_timings_path)
@@ -422,6 +463,38 @@ def stage_news_photo(image_url: str, dest_path: Path, timeout: int = 10) -> str:
         return ""
 
 
+def render_still_remotion(
+    props_file: Path,
+    frame: int,
+    output_png: Path,
+    remotion_dir: Path = REMOTION_DIR,
+) -> Path:
+    """Render a single 1080x1920 preview PNG frame of OzUnpackedReel at `frame`."""
+    output_resolved = output_png.resolve()
+    output_resolved.parent.mkdir(parents=True, exist_ok=True)
+    cmd = _resolve_remotion_cmd(remotion_dir) + [
+        "still",
+        "src/index.ts",
+        "OzUnpackedReel",
+        str(output_resolved),
+        f"--frame={max(0, int(frame))}",
+        f"--props={props_file.resolve()}",
+        "--overwrite",
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(remotion_dir),
+        env=_build_subprocess_env(),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        logger.error("Remotion still stdout:\n%s", proc.stdout[-2000:] if proc.stdout else "")
+        logger.error("Remotion still stderr:\n%s", proc.stderr[-2000:] if proc.stderr else "")
+        raise RuntimeError(f"Remotion still failed (exit {proc.returncode})")
+    return output_resolved
+
+
 def render_video_remotion(
     article: Dict[str, Any],
     script_payload: Dict[str, Any],
@@ -430,10 +503,17 @@ def render_video_remotion(
     word_timings: List[Dict[str, Any]],
     output_mp4: Path,
     remotion_dir: Path = REMOTION_DIR,
-) -> Path:
+    *,
+    template_id: str = "breaking_desk",
+    camera_motion: str = "zoom-in",
+    broll_file: str = "",
+    broll_tier: int = 3,
+    news_photo_local_path: Optional[Path] = None,
+) -> Tuple[Path, Path]:
     """
-    Stage voiceover.mp3, news_photo.jpg, synthesized BGM/SFX, and props JSON into
-    remotion_studio/public/ and render the animated 1080x1920 H.264 MP4 using Remotion.
+    Stage voiceover.mp3, news_photo.jpg, optional broll.mp4, synthesized BGM/SFX, and
+    props JSON into remotion_studio/public/ and render the animated 1080x1920 H.264 MP4.
+    Returns `(output_mp4_path, props_file_path)`.
     """
     if not (remotion_dir / "package.json").is_file():
         raise FileNotFoundError(
@@ -450,29 +530,40 @@ def render_video_remotion(
     staged_audio = media_dir / "voiceover.mp3"
     shutil.copy2(audio_path, staged_audio)
 
-    # Stage real article photo inside remotion_studio/public/news_photo.jpg
-    news_photo_file = stage_news_photo(
-        image_url=str(article.get("image_url") or ""),
-        dest_path=public_dir / "news_photo.jpg",
-    )
+    # Stage real article photo inside remotion_studio/public/news_photo.jpg (0-4s Hook + Tier 3 fallback)
+    dest_photo = public_dir / "news_photo.jpg"
+    if news_photo_local_path and Path(news_photo_local_path).is_file():
+        shutil.copy2(news_photo_local_path, dest_photo)
+        news_photo_file = dest_photo.name
+    else:
+        news_photo_file = stage_news_photo(
+            image_url=str(article.get("image_url") or ""),
+            dest_path=dest_photo,
+        )
 
     # Ensure subtle whoosh, pop SFX, and ambient news/tech BGM bed exist
     ensure_sfx_files(sfx_dir)
-    synthesize_ambient_bgm(sfx_dir / "bgm.wav", duration_sec=audio_duration + 2.5)
+    synthesize_ambient_bgm(sfx_dir / "bgm.wav", duration_sec=min(audio_duration + 2.5, 58.0))
 
+    category = str(script_payload.get("category") or "AUSTRALIA").upper()
     props = {
         "article": {
             "title": article.get("title", ""),
             "summary": article.get("summary", ""),
-            "link": article.get("link", ""),
+            "link": "",
             "published": article.get("published", ""),
-            "source": article.get("source_name") or article.get("source") or "Australian News",
+            "source": "",
             "image_url": article.get("image_url", ""),
         },
         "generated": script_payload,
-        "audioDuration": round(audio_duration, 3),
+        "audioDuration": round(min(audio_duration, MAX_VOICEOVER_SECONDS), 3),
         "audioFile": "media/voiceover.mp3",
         "newsPhotoFile": news_photo_file,
+        "brollFile": broll_file,
+        "brollTier": broll_tier,
+        "templateId": template_id,
+        "cameraMotion": camera_motion,
+        "category": category,
         "wordTimings": word_timings,
         "bgmFile": "sfx/bgm.wav",
         "whooshFile": "sfx/whoosh.wav",
@@ -504,10 +595,12 @@ def render_video_remotion(
     ]
 
     logger.info(
-        "Rendering motion-graphics video %s (%.2fs, %d scenes) with Remotion...",
+        "Rendering 9:16 editorial Reel %s (%.2fs, template=%s, motion=%s, broll_tier=%d)...",
         output_resolved,
         audio_duration,
-        1 + len(script_payload.get("slides") or []),
+        template_id,
+        camera_motion,
+        broll_tier,
     )
 
     proc = subprocess.run(
@@ -526,11 +619,11 @@ def render_video_remotion(
         raise RuntimeError(f"Remotion exited 0 but {output_resolved} was not produced.")
 
     logger.info(
-        "Motion-graphics video rendered to %s (%.2f MB).",
+        "Editorial Reel rendered to %s (%.2f MB).",
         output_resolved,
         output_resolved.stat().st_size / (1024 * 1024),
     )
-    return output_resolved
+    return output_resolved, props_file
 
 
 def create_infographic_video(
@@ -539,14 +632,23 @@ def create_infographic_video(
     voiceover_path: str = "voiceover.mp3",
     output_video_path: str = "output.mp4",
     skip_tts: bool = False,
-    article: Optional[Dict[str, str]] = None,
+    article: Optional[Dict[str, Any]] = None,
     word_timings_path: Optional[str] = "word_timings.json",
+    *,
+    persist_state: bool = True,
+    template_override: Optional[str] = None,
+    motion_override: Optional[str] = None,
+    rotation_state_path: Path = DEFAULT_ROTATION_STATE_FILE,
+    used_broll_path: Path = DEFAULT_USED_BROLL_FILE,
+    skip_broll: bool = False,
+    news_photo_local_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Full motion-graphics video creation pipeline:
-    1. Synthesize Australian English voiceover.mp3 + word_timings.json with edge-tts.
-    2. Stage media, ambient news BGM, SFX, and props into remotion_studio/public/.
-    3. Render 1080x1920 30fps MP4 with Remotion.
+    Full editorial motion-graphics Reel pipeline:
+    1. Synthesize Australian English voiceover.mp3 + word_timings.json (<55.5s cap).
+    2. Select non-repeating template & camera motion (`reel_rotation_state.json`).
+    3. Run strict 3-tier B-roll fetcher (`broll_fetcher.py` + `used_broll_ids.json`).
+    4. Render full-bleed 1080x1920 30fps MP4 with Remotion.
     """
     audio_file = Path(voiceover_path)
     word_timings: List[Dict[str, Any]] = []
@@ -573,17 +675,60 @@ def create_infographic_video(
         "source": source_name,
     }
 
-    output_path = render_video_remotion(
+    category = str(script_payload.get("category") or "AUSTRALIA").upper()
+    style_choice = select_reel_template_and_motion(
+        category=category,
+        state_path=rotation_state_path,
+        persist=persist_state,
+        template_override=template_override,
+        motion_override=motion_override,
+    )
+
+    media_dir = REMOTION_DIR / "public" / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    broll_dest = media_dir / "broll.mp4"
+
+    if skip_broll:
+        if broll_dest.exists():
+            broll_dest.unlink(missing_ok=True)
+        broll_info: Dict[str, Any] = {
+            "tier": 3,
+            "provider": "ken_burns",
+            "clip_id": None,
+            "video_path": "",
+            "matched_keyword": "",
+        }
+    else:
+        broll_info = fetch_broll_clip(
+            keywords=script_payload.get("broll_keywords") or [],
+            output_mp4_path=broll_dest,
+            direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
+            used_ids_path=used_broll_path,
+            persist_used=persist_state,
+        )
+
+    broll_rel_file = "media/broll.mp4" if broll_info.get("video_path") and broll_dest.is_file() else ""
+
+    output_path, props_file = render_video_remotion(
         article=article_payload,
         script_payload=script_payload,
         audio_path=audio_file,
         audio_duration=audio_duration,
         word_timings=word_timings,
         output_mp4=Path(output_video_path),
+        template_id=style_choice["template_id"],
+        camera_motion=style_choice["camera_motion"],
+        broll_file=broll_rel_file,
+        broll_tier=int(broll_info.get("tier") or 3),
+        news_photo_local_path=news_photo_local_path,
     )
 
     return {
         "output_video_path": str(output_path),
+        "props_file": str(props_file),
         "audio_duration": round(audio_duration, 3),
         "word_timings": word_timings,
+        "template_id": style_choice["template_id"],
+        "camera_motion": style_choice["camera_motion"],
+        "broll": broll_info,
     }

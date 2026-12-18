@@ -99,6 +99,8 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
           TTS_VOICE: ${{ vars.TTS_VOICE || 'en-AU-WilliamNeural' }}
         run: python main.py
@@ -113,13 +115,19 @@ jobs:
             metadata.json
           retention-days: 7
 
-      - name: Commit and push updated posted_news.txt
+      - name: Commit and push updated posted_news.txt & rotation state
         if: steps.mode.outputs.dry_run != 'true'
         run: |
-          if ! git diff --quiet posted_news.txt; then
+          CHANGED=0
+          for f in posted_news.txt reel_rotation_state.json used_broll_ids.json; do
+            if [ -f "$f" ] && { ! git diff --quiet "$f" 2>/dev/null || [ -n "$(git status --porcelain "$f")" ]; }; then
+              git add "$f"
+              CHANGED=1
+            fi
+          done
+          if [ "$CHANGED" = "1" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add posted_news.txt
             git commit -m "chore: record posted Australian news article [skip ci]"
             for attempt in 1 2 3; do
               git pull --rebase origin "${{ github.ref_name }}"
@@ -130,7 +138,7 @@ jobs:
               sleep 3
             done
           else
-            echo "No changes to posted_news.txt; skipping commit."
+            echo "No changes to posted_news.txt or rotation state; skipping commit."
           fi
 
       - name: Send publish summary alert (Telegram / Email, optional)
