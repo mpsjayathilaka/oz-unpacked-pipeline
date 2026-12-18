@@ -408,9 +408,46 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
     return merged;
   }, [safeScenes, sceneStarts, fps]);
 
-  const progressPct = Math.min(
-    100,
-    Math.max(2, (frame / Math.max(1, durationInFrames - 1)) * 100)
+  const resolveSceneIndicator = (
+    sc: StoryboardScene | undefined,
+    idx: number,
+    total: number
+  ): string => {
+    if (idx === 0) return "HOOK";
+    if (idx >= total - 1 || sc?.visual_module === "StampOutro") return "TAKEAWAY";
+    const rawLbl = String(sc?.chapter_label || "").trim();
+    const words = rawLbl.split(/\s+/).filter(Boolean);
+    if (words.length >= 1 && words.length <= 2 && rawLbl.length <= 12) {
+      return rawLbl.toUpperCase();
+    }
+    const middleCycle = ["FACTS", "IMPACT", "KEY DATA", "DETAILS", "OUTLOOK"];
+    return middleCycle[(idx - 1) % middleCycle.length];
+  };
+
+  const activeSceneIndicator = resolveSceneIndicator(
+    activeScene,
+    activeIdx,
+    safeScenes.length
+  );
+  const indicatorPop = spring({
+    frame: Math.max(0, frame - (sceneStarts[activeIdx] || 0)),
+    fps,
+    config: { damping: 14, stiffness: 230, mass: 0.55 },
+  });
+
+  // Seamless loop-friendly fade/whip transition on the final 10 frames back toward #0F172A opening tone
+  const loopFrames = 10;
+  const loopStartFrame = Math.max(0, durationInFrames - loopFrames);
+  const loopProgress = interpolate(
+    frame,
+    [loopStartFrame, Math.max(loopStartFrame + 1, durationInFrames - 1)],
+    [0, 1],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+  );
+  const loopEase = loopProgress * loopProgress;
+  const openingPalette = getScenePalette(
+    safeScenes[0]?.bg_theme || "navy",
+    safeScenes[0]?.accent_color || "mint"
   );
 
   const catLabel =
@@ -493,34 +530,102 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
       />
 
       {/* Fast-Paced Alternating Scenes with 5 Non-Repeating Beat-Driven Custom Transitions */}
-      <TransitionSeries>
-        {safeScenes.map((scene, idx) => (
-          <React.Fragment key={`sb-scene-${idx}`}>
-            {idx > 0 && (
-              <TransitionSeries.Transition
-                presentation={resolveTransitionPresentation(scene.transition_in, idx)}
-                timing={linearTiming({ durationInFrames: STORYBOARD_TRANSITION_FRAMES })}
-              />
-            )}
-            <TransitionSeries.Sequence durationInFrames={sceneDurations[idx]}>
-              <StoryboardSceneCanvas
-                scene={scene}
-                sceneIdx={idx}
-                category={category}
-                newsPhotoFile={newsPhotoFile}
-                brollFile={brollFile}
-                visualMode={visualMode}
-                keyTakeaway={keyTakeaway}
-                cameraMotion={cameraMotion}
-                ctaQuestionFallback={ctaQuestion}
-                sfxFiles={sfxFiles}
-              />
-            </TransitionSeries.Sequence>
-          </React.Fragment>
-        ))}
-      </TransitionSeries>
+      <AbsoluteFill
+        style={{
+          transform:
+            loopProgress > 0
+              ? `scale(${(1 + loopEase * 0.055).toFixed(4)}) translate3d(${(-loopEase * 24).toFixed(1)}px, 0, 0)`
+              : undefined,
+          transformOrigin: "50% 48%",
+        }}
+      >
+        <TransitionSeries>
+          {safeScenes.map((scene, idx) => (
+            <React.Fragment key={`sb-scene-${idx}`}>
+              {idx > 0 && (
+                <TransitionSeries.Transition
+                  presentation={resolveTransitionPresentation(scene.transition_in, idx)}
+                  timing={linearTiming({ durationInFrames: STORYBOARD_TRANSITION_FRAMES })}
+                />
+              )}
+              <TransitionSeries.Sequence durationInFrames={sceneDurations[idx]}>
+                <StoryboardSceneCanvas
+                  scene={scene}
+                  sceneIdx={idx}
+                  category={category}
+                  newsPhotoFile={newsPhotoFile}
+                  brollFile={brollFile}
+                  visualMode={visualMode}
+                  keyTakeaway={keyTakeaway}
+                  cameraMotion={cameraMotion}
+                  ctaQuestionFallback={ctaQuestion}
+                  sfxFiles={sfxFiles}
+                />
+              </TransitionSeries.Sequence>
+            </React.Fragment>
+          ))}
+        </TransitionSeries>
+      </AbsoluteFill>
 
-      {/* Minimal Adaptive Top Brand Header (ZERO SOURCE/PHOTO overlays) */}
+      {/* Top Segmented Story Progress Bar (One Pill Per Scene, Filled With Active Scene Accent) */}
+      <div
+        style={{
+          position: "absolute",
+          top: 24,
+          left: 44,
+          right: 120,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          zIndex: 50,
+          pointerEvents: "none",
+        }}
+      >
+        {safeScenes.map((sc, idx) => {
+          const segStart = sceneStarts[idx] || 0;
+          const segEnd =
+            idx < safeScenes.length - 1
+              ? sceneStarts[idx + 1] || segStart + sceneDurations[idx]
+              : durationInFrames;
+          const segSpan = Math.max(1, segEnd - segStart);
+          const fillRatio =
+            frame >= segEnd
+              ? 1
+              : frame <= segStart
+              ? 0
+              : Math.max(0, Math.min(1, (frame - segStart) / segSpan));
+          const segPalette = getScenePalette(sc.bg_theme, sc.accent_color);
+          const isActiveSeg = idx === activeIdx;
+
+          return (
+            <div
+              key={`seg-bar-${idx}`}
+              style={{
+                flex: 1,
+                height: isActiveSeg ? 8 : 6.5,
+                borderRadius: 999,
+                background: isLightHeader
+                  ? "rgba(15, 23, 42, 0.14)"
+                  : "rgba(248, 250, 252, 0.22)",
+                overflow: "hidden",
+                boxShadow: isActiveSeg ? `0 0 12px ${activePalette.accentSoft}` : undefined,
+              }}
+            >
+              <div
+                style={{
+                  width: `${(fillRatio * 100).toFixed(2)}%`,
+                  height: "100%",
+                  borderRadius: 999,
+                  background: isActiveSeg ? activePalette.accent : segPalette.accent,
+                  opacity: isActiveSeg ? 1 : 0.82,
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Minimal Adaptive Top Brand Header + Compact Scene Indicator (ZERO SOURCE/PHOTO overlays) */}
       <div
         style={{
           position: "absolute",
@@ -612,58 +717,74 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
               {isHookWindow ? hookBadgeLabel : catLabel}
             </div>
           </div>
+
+          {/* Compact 1-2 Word Scene Indicator (e.g., HOOK, FACTS, IMPACT, TAKEAWAY) */}
           <div
             style={{
-              padding: "9px 14px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "9px 15px",
               borderRadius: 999,
               background: isLightHeader
-                ? "rgba(15, 23, 42, 0.08)"
-                : "rgba(15, 23, 42, 0.78)",
+                ? "rgba(255, 255, 255, 0.92)"
+                : "rgba(15, 23, 42, 0.84)",
               border: isLightHeader
                 ? "1.5px solid rgba(15, 23, 42, 0.16)"
-                : "1.5px solid rgba(248, 250, 252, 0.18)",
-              fontFamily: STYLE_GUIDE.fontHeading,
-              fontWeight: 800,
-              fontSize: 18,
-              color: isLightHeader ? STYLE_GUIDE.navy : "#E2E8F0",
+                : "1.5px solid rgba(248, 250, 252, 0.20)",
+              boxShadow: isLightHeader
+                ? "0 4px 14px rgba(15, 23, 42, 0.08)"
+                : "0 6px 16px rgba(0, 0, 0, 0.32)",
+              transform: `scale(${(0.92 + indicatorPop * 0.08).toFixed(3)})`,
             }}
           >
-            {String(activeIdx + 1).padStart(2, "0")}/{String(safeScenes.length).padStart(2, "0")}
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: activePalette.accent,
+                display: "inline-block",
+              }}
+            />
+            <span
+              style={{
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: 16,
+                letterSpacing: "0.08em",
+                color: isLightHeader ? STYLE_GUIDE.navy : "#F8FAFC",
+              }}
+            >
+              {activeSceneIndicator}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Slim Bottom Safe-Zone Progress Bar */}
-      <div
-        style={{
-          position: "absolute",
-          left: 44,
-          right: 124,
-          top: 1512,
-          zIndex: 48,
-          pointerEvents: "none",
-        }}
-      >
-        <div
-          style={{
-            height: 8,
-            borderRadius: 999,
-            background: isLightHeader
-              ? "rgba(15, 23, 42, 0.14)"
-              : "rgba(248, 250, 252, 0.18)",
-            overflow: "hidden",
-          }}
-        >
-          <div
+      {/* Seamless Loop-Ready Outro Whip/Fade Back Toward #0F172A Opening Visual Tone (Final 10 Frames) */}
+      {loopProgress > 0 && (
+        <AbsoluteFill style={{ zIndex: 60, pointerEvents: "none", overflow: "hidden" }}>
+          <AbsoluteFill
             style={{
-              width: `${progressPct}%`,
-              height: "100%",
-              borderRadius: 999,
-              background: activePalette.accent,
+              background: `radial-gradient(circle at 50% 35%, ${openingPalette.accentSoft} 0%, ${STYLE_GUIDE.navy} 68%, ${STYLE_GUIDE.navyDeep} 100%)`,
+              opacity: loopEase * 0.92,
             }}
           />
-        </div>
-      </div>
+          <div
+            style={{
+              position: "absolute",
+              top: -160,
+              bottom: -160,
+              left: interpolate(loopProgress, [0, 1], [1180, -320]),
+              width: 240,
+              background: `linear-gradient(90deg, transparent, ${openingPalette.accent}, transparent)`,
+              transform: "skewX(-20deg)",
+              opacity: Math.sin(loopProgress * Math.PI) * 0.42,
+            }}
+          />
+        </AbsoluteFill>
+      )}
     </AbsoluteFill>
   );
 };
