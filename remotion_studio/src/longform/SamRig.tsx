@@ -26,6 +26,7 @@ interface SamRigProps {
   height?: number;
   note?: string;
   flipX?: boolean;
+  compactBubble?: boolean;
 }
 
 /**
@@ -41,6 +42,7 @@ export const SamRig: React.FC<SamRigProps> = ({
   height = 350,
   note,
   flipX = false,
+  compactBubble = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -144,13 +146,13 @@ export const SamRig: React.FC<SamRigProps> = ({
       {note && (
         <div
           style={{
-            marginBottom: 8,
-            padding: "11px 22px",
-            borderRadius: 18,
+            marginBottom: compactBubble ? 4 : 8,
+            padding: compactBubble ? "7px 14px" : "11px 22px",
+            borderRadius: compactBubble ? 14 : 18,
             background: palette.cardBg,
             border: `2px solid ${palette.accent}`,
             boxShadow: palette.cardShadow,
-            maxWidth: 320,
+            maxWidth: compactBubble ? 230 : 320,
             textAlign: "center",
             position: "relative",
             transform: `scale(${0.84 + bubblePop * 0.16}) translateY(${(1 - bubblePop) * 12}px)`,
@@ -161,7 +163,7 @@ export const SamRig: React.FC<SamRigProps> = ({
             style={{
               fontFamily: STYLE_GUIDE.fontHeading,
               fontWeight: 800,
-              fontSize: 20,
+              fontSize: compactBubble ? 16 : 20,
               lineHeight: 1.2,
               color: palette.textPrimary,
             }}

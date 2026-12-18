@@ -11,6 +11,7 @@ import {
   useVideoConfig,
 } from "remotion";
 import { CameraMotion, VisualMode } from "../types";
+import { SamRig } from "../longform/SamRig";
 import { CompactSamBadge } from "./CompactSamBadge";
 import {
   ScenePalette,
@@ -1542,14 +1543,32 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
   const enter = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 180 },
+    config: { damping: 13, stiffness: 195 },
   });
+  const statPop = spring({
+    frame: Math.max(0, frame - 8),
+    fps,
+    config: { damping: 11, stiffness: 210 },
+  });
+  const sweepW = spring({
+    frame: Math.max(0, frame - 4),
+    fps,
+    config: { damping: 16, stiffness: 120 },
+  });
+
+  const parsedPrimary = osd.primary_stat ? parseNumericToken(osd.primary_stat) : null;
+  const rollingStat = parsedPrimary
+    ? `${parsedPrimary.prefix}${(parsedPrimary.target * statPop).toLocaleString("en-AU", {
+        minimumFractionDigits: parsedPrimary.decimals,
+        maximumFractionDigits: parsedPrimary.decimals,
+      })}${parsedPrimary.suffix}`
+    : osd.primary_stat || "";
 
   const useBroll = Boolean(brollFile) && (scene.scene_index || 0) > 0;
 
   return (
     <AbsoluteFill>
-      {/* Full-Bleed Real Article Photo (or B-Roll clip on later scenes) — ZERO SOURCE/PHOTO overlays */}
+      {/* Full-Bleed Real Article Photo (or Stock B-Roll) — ZERO SOURCE/PHOTO overlays */}
       <AbsoluteFill style={{ overflow: "hidden", background: STYLE_GUIDE.navyDeep }}>
         {useBroll ? (
           <Loop durationInFrames={Math.round(fps * 10)}>
@@ -1587,13 +1606,80 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
         }}
       />
 
+      {/* Hybrid Kinetic SVG Corner Scan Brackets + Accent Sweep Line */}
+      <svg
+        width="1080"
+        height="1920"
+        viewBox="0 0 1080 1920"
+        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+      >
+        <g stroke={palette.accent} strokeWidth="5" strokeLinecap="round" opacity={enter * 0.9}>
+          <path d="M48 214 V162 H102" fill="none" />
+          <path d="M952 214 V162 H898" fill="none" />
+          <path d="M48 928 V980 H102" fill="none" />
+          <path d="M952 928 V980 H898" fill="none" />
+        </g>
+        <line
+          x1="48"
+          y1="162"
+          x2={48 + 904 * sweepW}
+          y2="162"
+          stroke={palette.accent}
+          strokeWidth="3"
+          strokeOpacity="0.45"
+        />
+      </svg>
+
+      {/* Floating Animated Stat Callout Pill (upper-left inside photo frame) */}
+      {rollingStat && (
+        <div
+          style={{
+            position: "absolute",
+            left: 56,
+            top: 204,
+            padding: "14px 26px",
+            borderRadius: 20,
+            background: "rgba(15, 23, 42, 0.90)",
+            border: `2.5px solid ${palette.accent}`,
+            boxShadow: `0 16px 36px rgba(0, 0, 0, 0.55)`,
+            transform: `scale(${0.8 + statPop * 0.2}) translateY(${(1 - statPop) * -18}px)`,
+            opacity: statPop,
+          }}
+        >
+          <div
+            style={{
+              fontFamily: STYLE_GUIDE.fontHeading,
+              fontWeight: 800,
+              fontSize: 16,
+              letterSpacing: "0.12em",
+              color: palette.accent,
+              textTransform: "uppercase",
+              marginBottom: 4,
+            }}
+          >
+            LIVE METRIC
+          </div>
+          <div
+            style={{
+              fontFamily: STYLE_GUIDE.fontHeading,
+              fontWeight: 800,
+              fontSize: 52,
+              lineHeight: 1.0,
+              color: "#FFFFFF",
+            }}
+          >
+            {rollingStat}
+          </div>
+        </div>
+      )}
+
       {/* Crisp Floating Editorial Headline Card tucked cleanly right above lower-third captions */}
       <div
         style={{
           position: "absolute",
           left: 48,
           right: 128,
-          top: 1010,
+          top: 1004,
           borderRadius: 24,
           background: "rgba(15, 23, 42, 0.90)",
           border: `2px solid ${palette.accent}`,
@@ -1609,7 +1695,7 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
         <div style={{ flex: 1 }}>
           <div
             style={{
-              width: 72,
+              width: 72 * sweepW,
               height: 6,
               borderRadius: 999,
               background: palette.accent,
@@ -1643,29 +1729,12 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
           )}
         </div>
 
-        {osd.primary_stat ? (
-          <div
-            style={{
-              padding: "16px 22px",
-              borderRadius: 18,
-              background: palette.accent,
-              color: palette.accentFg,
-              fontFamily: STYLE_GUIDE.fontHeading,
-              fontWeight: 800,
-              fontSize: 42,
-              flexShrink: 0,
-            }}
-          >
-            {osd.primary_stat}
-          </div>
-        ) : (
-          <CompactSamBadge
-            pose={scene.sam_pose}
-            isSpeaking={isSpeaking}
-            palette={{ ...palette, isLight: false }}
-            size={104}
-          />
-        )}
+        <CompactSamBadge
+          pose={scene.sam_pose}
+          isSpeaking={isSpeaking}
+          palette={{ ...palette, isLight: false }}
+          size={104}
+        />
       </div>
     </AbsoluteFill>
   );
@@ -1713,13 +1782,13 @@ export const StampOutro: React.FC<ModuleRenderProps> = ({
         textAlign: "center",
       }}
     >
-      {/* Expressive Happy Sam Badge */}
-      <div style={{ marginBottom: 28 }}>
-        <CompactSamBadge
-          pose={scene.sam_pose || "happy"}
+      {/* Articulated Celebrating Sam Rig */}
+      <div style={{ marginBottom: 14 }}>
+        <SamRig
+          pose={scene.sam_pose || "celebrating"}
           isSpeaking={isSpeaking}
           palette={palette}
-          size={156}
+          height={240}
         />
       </div>
 

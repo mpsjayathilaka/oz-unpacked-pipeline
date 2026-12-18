@@ -905,6 +905,21 @@ def create_infographic_video(
         motion_override=motion_override,
     )
 
+    # Rotate transitions, camera moves, and opening bg_theme across consecutive Reels
+    if rendered_storyboard_scenes:
+        cam_cycle = ["zoom_into_data", "map_flyin", "pan_across", "pull_back_reveal", "orbit_focus"]
+        trans_cycle = ["diagonal_slash", "circular_iris", "whip_pan", "morph_wipe", "zoom_through"]
+        motion_seed = ["zoom-in", "zoom-out", "pan-left", "pan-right", "wipe-up"].index(
+            style_choice.get("camera_motion", "zoom-in")
+        ) if style_choice.get("camera_motion") in ("zoom-in", "zoom-out", "pan-left", "pan-right", "wipe-up") else 0
+        flip_theme = (motion_seed % 2 == 1) and rendered_storyboard_scenes[0].get("visual_module") != "MediaKenBurns"
+        for i, sc in enumerate(rendered_storyboard_scenes):
+            if flip_theme:
+                sc["bg_theme"] = "alabaster" if i % 2 == 0 else "navy"
+            if sc.get("visual_module") != "InteractiveAusMap" and sc.get("visual_module") != "SplitTimeline":
+                sc["camera_move"] = cam_cycle[(motion_seed + i) % len(cam_cycle)]
+            sc["transition_in"] = trans_cycle[(motion_seed + i) % len(trans_cycle)]
+
     public_dir = REMOTION_DIR / "public"
     dest_photo = public_dir / "news_photo.jpg"
     broll_dest = media_dir / "broll.mp4"

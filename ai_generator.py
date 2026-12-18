@@ -33,24 +33,76 @@ FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
 VALID_REEL_CATEGORIES = {"BREAKING", "FINANCE", "VISA_LAW", "WEATHER", "AUSTRALIA"}
 VALID_BG_THEMES = ("navy", "alabaster")
 VALID_ACCENT_COLORS = ("mint", "coral", "amber")
-VALID_VISUAL_MODULES = (
+ADVANCED_BODY_MODULES = (
+    "PhysicsCoinGate",
+    "InteractiveAusMap",
+    "LiveLineChart",
+    "AnimatedBarRace",
+    "CardFanDeck",
+    "FloatingPropCollage",
+    "SplitTimeline",
+)
+HYBRID_AND_LEGACY_MODULES = (
+    "MediaKenBurns",
     "HookGate",
     "ComparisonBars",
     "FlippingCards",
     "ChecklistBoosters",
     "LeaderboardMeter",
-    "MediaKenBurns",
-    "StampOutro",
 )
 BODY_VISUAL_MODULES = (
     "MediaKenBurns",
+    "PhysicsCoinGate",
+    "InteractiveAusMap",
+    "LiveLineChart",
+    "AnimatedBarRace",
+    "CardFanDeck",
+    "FloatingPropCollage",
+    "SplitTimeline",
+    "HookGate",
     "ComparisonBars",
     "FlippingCards",
     "ChecklistBoosters",
     "LeaderboardMeter",
-    "HookGate",
 )
-VALID_SAM_POSES = ("idle", "surprised", "idea", "happy", "pointing")
+VALID_VISUAL_MODULES = BODY_VISUAL_MODULES + ("StampOutro",)
+VALID_SAM_POSES = (
+    "walking_in",
+    "pointing_at_graph",
+    "surprised_jump",
+    "thinking_tilt",
+    "celebrating",
+)
+LEGACY_SAM_POSE_MAP = {
+    "idle": "walking_in",
+    "pointing": "pointing_at_graph",
+    "surprised": "surprised_jump",
+    "shocked": "surprised_jump",
+    "idea": "thinking_tilt",
+    "thinking": "thinking_tilt",
+    "happy": "celebrating",
+}
+VALID_CAMERA_MOVES = (
+    "zoom_into_data",
+    "map_flyin",
+    "pan_across",
+    "pull_back_reveal",
+    "orbit_focus",
+)
+VALID_TRANSITIONS = (
+    "diagonal_slash",
+    "circular_iris",
+    "whip_pan",
+    "morph_wipe",
+    "zoom_through",
+)
+VALID_PROP_FOCUSES = (
+    "passport_stamp",
+    "spinning_coin",
+    "ticking_clock",
+    "aeroplane",
+    "gavel",
+)
 VALID_SFX_NAMES = ("whoosh", "chime", "pop", "stamp", "ding")
 
 MAX_REEL_VOICEOVER_WORDS = 142  # ~42-54s spoken aloud -> safely under 58s hard cap
@@ -67,8 +119,9 @@ _DEFAULT_BROLL_BY_CATEGORY: Dict[str, List[str]] = {
 class StoryboardDataItem(BaseModel):
     label: str = Field(description="Concise item label (1-4 words).")
     value: str = Field(default="", description="Formatted display value or short detail (1-5 words).")
-    numeric: float = Field(default=0.0, description="Optional positive numeric value for bars/meters (0 if N/A).")
+    numeric: float = Field(default=0.0, description="Optional positive numeric value for bars/charts/meters.")
     highlight: bool = Field(default=False, description="True for the key/winning item.")
+    subtext: str = Field(default="", description="Optional crisp 3-8 word detail for cards or timelines.")
 
 
 class StoryboardOnScreenData(BaseModel):
@@ -76,33 +129,33 @@ class StoryboardOnScreenData(BaseModel):
     subtitle: str = Field(default="", description="Short clarifying line (max 12 words).")
     primary_stat: str = Field(
         default="",
-        description="Exact real stat/number from the article (e.g. '50%', '$8.3M', '65 pts'), or '' if none.",
+        description="Exact real stat/number from the article (e.g. '50%', '$8.3M', '90 pts'), or '' if none.",
     )
     secondary_stat: str = Field(
         default="",
-        description="Optional before/comparison stat for HookGate shift (e.g. '70%'), or ''.",
+        description="Optional before/baseline stat for PhysicsCoinGate/HookGate shift (e.g. '65 pts'), or ''.",
     )
     items: List[StoryboardDataItem] = Field(
         default_factory=list,
-        description="2 to 4 concise items for ComparisonBars, FlippingCards, ChecklistBoosters, or LeaderboardMeter.",
+        description="2 to 4 concise items for LiveLineChart, AnimatedBarRace, CardFanDeck, FloatingPropCollage, or SplitTimeline.",
     )
-    threshold_label: str = Field(
+    threshold_label: str = Field(default="", description="Optional threshold callout label, or ''.")
+    threshold_value: float = Field(default=0.0, description="Optional numeric cutoff threshold.")
+    cta_question: str = Field(default="", description="Debate-sparking CTA question for StampOutro (max 7 words).")
+    sam_note: str = Field(default="", description="Short 2-5 word Sam speech bubble reaction.")
+    map_cities: List[str] = Field(
+        default_factory=list,
+        description="For InteractiveAusMap: 3-5 Australian cities (e.g. ['Sydney', 'Melbourne', 'Brisbane', 'Adelaide', 'Perth']).",
+    )
+    prop_focus: str = Field(
         default="",
-        description="Optional threshold callout for LeaderboardMeter (e.g. 'Target Zone'), or ''.",
-    )
-    threshold_value: float = Field(
-        default=0.0,
-        description="Optional threshold numeric cutoff (0-100 or same scale as items) for LeaderboardMeter.",
-    )
-    cta_question: str = Field(
-        default="",
-        description="Debate-sparking CTA question for StampOutro (max 7 words).",
+        description="For FloatingPropCollage: 'passport_stamp', 'spinning_coin', 'ticking_clock', 'aeroplane', or 'gavel'.",
     )
 
 
 class StoryboardScene(BaseModel):
     duration_sec: float = Field(
-        description="Estimated scene duration in seconds (typically 7-13s; final StampOutro 5-7s; total 40-55s)."
+        description="Fast-paced scene duration in seconds (typically 4-7s per beat; total 35-55s, hard cap 58s)."
     )
     bg_theme: str = Field(
         description="Strictly 'navy' (#0F172A) or 'alabaster' (#F8FAFC) — MUST alternate across consecutive scenes."
@@ -112,24 +165,32 @@ class StoryboardScene(BaseModel):
     )
     visual_module: str = Field(
         description=(
-            "Pick ONE LEGO infographic module (NEVER repeat back-to-back across consecutive scenes): "
-            "'HookGate', 'MediaKenBurns', 'ComparisonBars', 'FlippingCards', 'ChecklistBoosters', "
-            "'LeaderboardMeter', or 'StampOutro' (final scene only)."
+            "Pick ONE animated module (NEVER repeat back-to-back): "
+            "'MediaKenBurns', 'PhysicsCoinGate', 'InteractiveAusMap', 'LiveLineChart', "
+            "'AnimatedBarRace', 'CardFanDeck', 'FloatingPropCollage', 'SplitTimeline', or 'StampOutro' (final scene only)."
         )
     )
     on_screen_data: StoryboardOnScreenData = Field(
-        description="Concise on-screen headlines, stats, cards, bars, or checklist data for this scene."
+        description="Concise on-screen headlines, stats, cards, charts, maps, or props for this scene."
     )
     sam_pose: str = Field(
-        description="Expressive Sam host pose: 'idle', 'surprised', 'idea', 'happy', or 'pointing'."
+        description="Articulated Sam pose: 'walking_in', 'pointing_at_graph', 'surprised_jump', 'thinking_tilt', or 'celebrating'."
+    )
+    camera_move: str = Field(
+        default="zoom_into_data",
+        description="Virtual camera move (never repeat back-to-back): 'zoom_into_data', 'map_flyin', 'pan_across', 'pull_back_reveal', 'orbit_focus'.",
+    )
+    transition_in: str = Field(
+        default="diagonal_slash",
+        description="Custom transition (never repeat back-to-back): 'diagonal_slash', 'circular_iris', 'whip_pan', 'morph_wipe', 'zoom_through'.",
     )
     sfx: str = Field(
         description="Scene entry SFX: 'whoosh', 'chime', 'pop', 'stamp', or 'ding'."
     )
     voiceover_text: str = Field(
         description=(
-            "Punchy conversational Australian broadcast narration for THIS scene only "
-            "(20-34 words for body scenes; 10-16 words for final StampOutro). Plain spoken text only."
+            "Fast, punchy Australian broadcast narration for THIS beat (14-24 words for body beats; "
+            "9-14 words for final StampOutro; total 100-135 words -> 35-55s). Plain spoken text only."
         )
     )
 
@@ -295,6 +356,7 @@ def _normalize_scene_items(
             continue
         label = _clamp_words(strip_source_and_credit_links(str(it.get("label") or "")), 5)
         value = _clamp_words(strip_source_and_credit_links(str(it.get("value") or "")), 6)
+        subtext = _clamp_words(strip_source_and_credit_links(str(it.get("subtext") or "")), 10)
         if not label and not value:
             continue
         try:
@@ -314,10 +376,21 @@ def _normalize_scene_items(
                 "value": value,
                 "numeric": round(max(0.0, num), 2),
                 "highlight": bool(it.get("highlight", False)),
+                "subtext": subtext,
             }
         )
 
-    needs_list = module in ("ComparisonBars", "FlippingCards", "ChecklistBoosters", "LeaderboardMeter")
+    needs_list = module in (
+        "ComparisonBars",
+        "FlippingCards",
+        "ChecklistBoosters",
+        "LeaderboardMeter",
+        "LiveLineChart",
+        "AnimatedBarRace",
+        "CardFanDeck",
+        "FloatingPropCollage",
+        "SplitTimeline",
+    )
     if needs_list and len(items) < 2:
         if len(items) == 0:
             items.append(
@@ -357,39 +430,41 @@ def _normalize_storyboard_scenes(
     - Final scene always `StampOutro`
     - Valid `accent_color`, `sam_pose`, `sfx`, and balanced total duration (40-55s, cap <= 58s)
     """
-    scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:5]
+    scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:8]
 
-    # Ensure at least 4 scenes if the model returned fewer
-    while len(scenes_in) < 4:
+    # Ensure at least 5 fast visual beats (4-7s each) for high retention
+    while len(scenes_in) < 5:
         idx = len(scenes_in)
         scenes_in.append(
             {
-                "duration_sec": 9.0 if idx < 3 else 6.0,
+                "duration_sec": 7.5 if idx < 4 else 5.5,
                 "bg_theme": "navy" if idx % 2 == 0 else "alabaster",
                 "accent_color": "amber" if idx % 2 == 0 else "mint",
-                "visual_module": "StampOutro" if idx == 3 else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
+                "visual_module": "StampOutro" if idx == 4 else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
                 "on_screen_data": {
                     "headline": hook if idx == 0 else (key_takeaway or "Key Australian Update"),
                     "subtitle": key_takeaway or hook,
                     "cta_question": cta_question,
                 },
-                "sam_pose": "happy" if idx == 3 else "pointing",
-                "sfx": "stamp" if idx == 3 else "whoosh",
+                "sam_pose": "celebrating" if idx == 4 else "pointing_at_graph",
+                "camera_move": VALID_CAMERA_MOVES[idx % len(VALID_CAMERA_MOVES)],
+                "transition_in": VALID_TRANSITIONS[idx % len(VALID_TRANSITIONS)],
+                "sfx": "stamp" if idx == 4 else "whoosh",
                 "voiceover_text": (
                     f"{cta_question} Follow Oz Unpacked for your daily Australian news."
-                    if idx == 3
+                    if idx == 4
                     else (key_takeaway or hook)
                 ),
             }
         )
 
-    # Ensure the last scene is StampOutro (append if 4 scenes didn't end with StampOutro)
+    # Ensure the last scene is StampOutro
     last_mod = _normalize_module_name(scenes_in[-1].get("visual_module"), "")
     if last_mod != "StampOutro":
-        if len(scenes_in) < 5:
+        if len(scenes_in) < 8:
             scenes_in.append(
                 {
-                    "duration_sec": 6.0,
+                    "duration_sec": 5.5,
                     "bg_theme": "navy",
                     "accent_color": "amber",
                     "visual_module": "StampOutro",
@@ -398,7 +473,9 @@ def _normalize_storyboard_scenes(
                         "subtitle": key_takeaway,
                         "cta_question": cta_question,
                     },
-                    "sam_pose": "happy",
+                    "sam_pose": "celebrating",
+                    "camera_move": "pull_back_reveal",
+                    "transition_in": "circular_iris",
                     "sfx": "stamp",
                     "voiceover_text": f"{cta_question} Follow Oz Unpacked for your daily Australian news.",
                 }
@@ -417,41 +494,65 @@ def _normalize_storyboard_scenes(
 
     normalized: List[Dict[str, Any]] = []
     prev_module = ""
+    prev_camera = ""
+    prev_transition = ""
     used_body_modules: List[str] = []
     total_scenes = len(scenes_in)
+
+    # Rotate opening bg_theme subtly using raw scene 0 preference (navy or alabaster), then strictly alternate
+    start_light = str(scenes_in[0].get("bg_theme") or "").strip().lower() == "alabaster"
 
     for idx, raw in enumerate(scenes_in):
         is_first = idx == 0
         is_last = idx == total_scenes - 1
 
-        # 1. Strict alternating bg_theme: navy -> alabaster -> navy -> alabaster -> navy
-        bg_theme = "navy" if idx % 2 == 0 else "alabaster"
+        # 1. Strict alternating bg_theme: navy <-> alabaster
+        bg_theme = ("alabaster" if idx % 2 == 0 else "navy") if start_light else ("navy" if idx % 2 == 0 else "alabaster")
 
         # 2. Valid accent_color
         accent = str(raw.get("accent_color") or base_accent).strip().lower()
         if accent not in VALID_ACCENT_COLORS:
             accent = VALID_ACCENT_COLORS[idx % len(VALID_ACCENT_COLORS)]
 
-        # 3. Valid non-repeating visual_module
+        # 3. Valid non-repeating visual_module (preferring Hybrid MediaKenBurns + 7 Advanced SVG/Physics modules)
         if is_last:
             module = "StampOutro"
         else:
-            fallback_mod = "HookGate" if is_first else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)]
+            fallback_mod = "MediaKenBurns" if is_first else ADVANCED_BODY_MODULES[idx % len(ADVANCED_BODY_MODULES)]
             module = _normalize_module_name(raw.get("visual_module"), fallback=fallback_mod)
             if module == "StampOutro":
                 module = fallback_mod
             if module == prev_module:
-                # Pick a fresh unused body module != prev_module
-                candidates = [m for m in BODY_VISUAL_MODULES if m != prev_module and m not in used_body_modules]
+                candidates = [m for m in ADVANCED_BODY_MODULES if m != prev_module and m not in used_body_modules]
                 if not candidates:
                     candidates = [m for m in BODY_VISUAL_MODULES if m != prev_module]
                 module = candidates[0]
             used_body_modules.append(module)
 
-        # 4. Valid sam_pose & sfx
-        sam_pose = str(raw.get("sam_pose") or ("happy" if is_last else "pointing")).strip().lower()
+        # 4. Valid articulated sam_pose, non-repeating camera_move, non-repeating transition_in, sfx
+        raw_pose = str(raw.get("sam_pose") or "").strip().lower()
+        sam_pose = LEGACY_SAM_POSE_MAP.get(raw_pose, raw_pose)
         if sam_pose not in VALID_SAM_POSES:
-            sam_pose = "happy" if is_last else ("surprised" if is_first else "pointing")
+            sam_pose = "celebrating" if is_last else ("surprised_jump" if is_first else VALID_SAM_POSES[idx % len(VALID_SAM_POSES)])
+
+        raw_cam = str(raw.get("camera_move") or "").strip().lower()
+        if raw_cam not in VALID_CAMERA_MOVES or raw_cam == prev_camera:
+            if module == "InteractiveAusMap" and prev_camera != "map_flyin":
+                camera_move = "map_flyin"
+            elif module == "SplitTimeline" and prev_camera != "pan_across":
+                camera_move = "pan_across"
+            else:
+                cam_cands = [c for c in VALID_CAMERA_MOVES if c != prev_camera]
+                camera_move = cam_cands[idx % len(cam_cands)]
+        else:
+            camera_move = raw_cam
+
+        raw_trans = str(raw.get("transition_in") or "").strip().lower()
+        if raw_trans not in VALID_TRANSITIONS or raw_trans == prev_transition:
+            trans_cands = [t for t in VALID_TRANSITIONS if t != prev_transition]
+            transition_in = trans_cands[idx % len(trans_cands)]
+        else:
+            transition_in = raw_trans
 
         default_sfx = "stamp" if is_last else ("whoosh" if is_first else VALID_SFX_NAMES[idx % 4])
         sfx = str(raw.get("sfx") or default_sfx).strip().lower()
@@ -496,7 +597,16 @@ def _normalize_storyboard_scenes(
         if scene_cta and not scene_cta.endswith("?"):
             scene_cta = scene_cta.rstrip(".!,;:") + "?"
 
-        # 6. Voiceover text & target duration
+        sam_note = _clamp_words(strip_source_and_credit_links(str(osd_raw.get("sam_note") or "")), 6)
+        map_cities = [
+            strip_source_and_credit_links(str(c)).strip()[:18]
+            for c in (osd_raw.get("map_cities") or [])
+            if str(c).strip()
+        ][:6]
+        raw_prop = str(osd_raw.get("prop_focus") or "").strip().lower()
+        prop_focus = raw_prop if raw_prop in VALID_PROP_FOCUSES else ("passport_stamp" if module == "FloatingPropCollage" else "")
+
+        # 6. Voiceover text & target duration (fast-paced 3.5-8.5s beats)
         vo = polish_narration_for_voiceover(str(raw.get("voiceover_text") or ""))
         if not vo:
             vo = (
@@ -505,10 +615,10 @@ def _normalize_storyboard_scenes(
                 else f"{headline}. {subtitle}".strip(". ") + "."
             )
         try:
-            dur = float(raw.get("duration_sec") or (6.0 if is_last else 10.5))
+            dur = float(raw.get("duration_sec") or (5.5 if is_last else 7.0))
         except (TypeError, ValueError):
-            dur = 6.0 if is_last else 10.5
-        dur = round(max(4.5, min(15.0, dur)), 2)
+            dur = 5.5 if is_last else 7.0
+        dur = round(max(3.5, min(12.0, dur)), 2)
 
         normalized.append(
             {
@@ -526,13 +636,20 @@ def _normalize_storyboard_scenes(
                     "threshold_label": threshold_label,
                     "threshold_value": threshold_value,
                     "cta_question": scene_cta,
+                    "sam_note": sam_note,
+                    "map_cities": map_cities,
+                    "prop_focus": prop_focus,
                 },
                 "sam_pose": sam_pose,
+                "camera_move": camera_move,
+                "transition_in": transition_in,
                 "sfx": sfx,
                 "voiceover_text": vo,
             }
         )
         prev_module = module
+        prev_camera = camera_move
+        prev_transition = transition_in
 
     # Enforce hard voiceover word cap across scenes (<= 142 words -> safely <= 58s)
     total_words = sum(len(s["voiceover_text"].split()) for s in normalized)
@@ -686,8 +803,8 @@ def generate_infographic_content(article: Dict[str, Any]) -> Dict[str, Any]:
 You are the lead motion-graphics director and broadcast scriptwriter for "Oz Unpacked",
 a crisp Vox/TLDR-style Australian news infographic Reel & Shorts studio.
 
-Turn the following Australian news article into a **Dynamic Scene-by-Scene JSON Storyboard**
-with **4 to 5 scenes** targeting a total runtime of **42 to 52 seconds** (strictly under 58s!).
+Turn the following Australian news article into a **Fast-Paced Dynamic Motion Graphics JSON Storyboard**
+with **6 to 7 crisp visual beats** (~4-7 seconds per beat) targeting **38 to 52 seconds** total (strictly under 58s!).
 
 PUBLISHED: {article.get("published", "Recent")}
 HEADLINE: {article.get("title", "")}
@@ -698,36 +815,28 @@ STRICT STORYBOARD RULES:
 1. FACTUAL ACCURACY ONLY: Use strictly real figures, dates, names, and locations from the
    article above. NEVER invent stats or quotes. If no number exists, leave `primary_stat` as "".
 2. `category`: Strictly ONE of `"BREAKING"`, `"FINANCE"`, `"VISA_LAW"`, `"WEATHER"`, `"AUSTRALIA"`.
-3. `scenes`: Create **5 dynamic scenes** (or 4 if the story is ultra-compact) that tell the
-   top 2-3 most important facts plus a practical Australian takeaway:
-   - **`bg_theme` MUST ALTERNATE strictly**: Scene 1 `"navy"` (#0F172A), Scene 2 `"alabaster"`
-     (#F8FAFC), Scene 3 `"navy"`, Scene 4 `"alabaster"`, Scene 5 `"navy"`.
-   - **`accent_color`**: Pick `"mint"` (#10B981), `"coral"` (#F43F5E), or `"amber"` (#F59E0B)
-     matching the emotion (coral for shocks/hikes/alerts, mint for relief/wins/rules, amber for money/spotlight).
-   - **`visual_module` (NEVER repeat back-to-back!)**: Choose the best LEGO infographic block:
-     * Scene 1: `"HookGate"` (bold headline + animated scoreboard/number shift like `70% -> 50%`)
-       OR `"MediaKenBurns"` (full-bleed real article photo with smooth zoom/pan).
-     * Middle scenes (mix 2-3 DIFFERENT blocks, include `"MediaKenBurns"` on at least one scene
-       to showcase the real news photo!):
-       - `"ComparisonBars"` (2-4 animated stat bars with real numeric values)
-       - `"FlippingCards"` (2-3 flipping cards for options, rules, impacts, or visas)
-       - `"ChecklistBoosters"` (3 crisp takeaway/action badges snapping in sequentially)
-       - `"LeaderboardMeter"` (visual threshold line comparing minimum/proposed vs final/competitive zone)
-       - `"MediaKenBurns"` (real article photo full-bleed with smooth zoom/pan — NO source text)
-     * Final Scene: ALWAYS `"StampOutro"` (clean OZ UNPACKED CTA + debate question + follow pulse).
-   - **`on_screen_data`**:
-     * `headline`: 3-6 punchy words
-     * `subtitle`: max 12 words
-     * `primary_stat` & optional `secondary_stat` (exact figures from article)
-     * `items`: 2 to 4 concise `{{"label", "value", "numeric", "highlight"}}` entries tailored to the chosen module!
-   - **`sam_pose`**: `"idle"`, `"surprised"`, `"idea"`, `"happy"`, or `"pointing"`.
-   - **`sfx`**: `"whoosh"`, `"chime"`, `"pop"`, `"stamp"` (best for StampOutro), or `"ding"`.
-   - **`voiceover_text`**: Write crisp, warm, modern Australian broadcast narration for EACH scene:
-     * Body scenes (Scenes 1-4): **24 to 32 spoken words EACH** so the full 5-scene storyboard
-       totals **110 to 135 spoken words (~42 to 52 seconds spoken aloud!)**.
-     * Final `StampOutro` scene: **10 to 15 spoken words** asking the debate question +
-       `"Follow Oz Unpacked for your daily Australian news."`
-     * Plain spoken text only — NO stage directions, NO markdown, NO emojis, NO hashtags.
+3. `scenes`: Create **6 to 7 fast visual beats** (~4-7s each) covering the top 2-3 facts + key takeaway:
+   - **`bg_theme` MUST ALTERNATE strictly**: `"navy"` (#0F172A) <-> `"alabaster"` (#F8FAFC) every beat!
+   - **`accent_color`**: `"mint"` (#10B981), `"coral"` (#F43F5E), or `"amber"` (#F59E0B).
+   - **`visual_module` (NEVER repeat back-to-back!)**: Combine Hybrid News Photo + Advanced SVG/Physics modules:
+     * `"MediaKenBurns"`: Full-bleed real news photo inside Virtual Camera + animated floating stat & kinetic corner sweeps (include on Scene 1 or 2 when the article has a photo!).
+     * `"PhysicsCoinGate"`: Hydraulic sliding threshold gate + parabolic arcing coins + rolling scoreboard (`secondary_stat` -> `primary_stat`).
+     * `"InteractiveAusMap"`: Stylized Australia SVG map zooming across cities/states with radar pins & dashed arcs (set `map_cities` e.g. `["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth"]`).
+     * `"LiveLineChart"`: SVG `strokeDashoffset` live curve + moving dot tooltip (3-5 ordered numeric `items`).
+     * `"AnimatedBarRace"`: Elastic overshoot bars with live rolling counters & winner shimmer sweep.
+     * `"CardFanDeck"`: 3D-perspective flipping cards with glass shimmer sweep (2-3 `items`).
+     * `"FloatingPropCollage"`: Custom animated vector props (`prop_focus`: `"passport_stamp"`, `"spinning_coin"`, `"ticking_clock"`, `"aeroplane"`, or `"gavel"`).
+     * `"SplitTimeline"`: Continuous SVG timeline rail drawing downward with popping milestone nodes.
+     * Final Scene: ALWAYS `"StampOutro"` (articulated celebrating Sam + slamming `OZ UNPACKED` stamp + debate CTA).
+   - **ARTICULATED SAM, CAMERA & TRANSITIONS (never repeat back-to-back!)**:
+     * `sam_pose`: `"walking_in"`, `"pointing_at_graph"`, `"surprised_jump"`, `"thinking_tilt"`, or `"celebrating"` + crisp 2-5 word `sam_note`.
+     * `camera_move`: `"zoom_into_data"`, `"map_flyin"`, `"pan_across"`, `"pull_back_reveal"`, or `"orbit_focus"`.
+     * `transition_in`: `"diagonal_slash"`, `"circular_iris"`, `"whip_pan"`, `"morph_wipe"`, or `"zoom_through"`.
+     * `sfx`: `"whoosh"`, `"chime"`, `"pop"`, `"stamp"` (best for StampOutro), or `"ding"`.
+   - **`voiceover_text`**: Write punchy, fast-paced Australian broadcast narration:
+     * Body beats: **14 to 22 spoken words EACH** so the entire 6-7 beat Reel totals **100 to 132 spoken words (~38 to 52 seconds spoken aloud!)**.
+     * Final `StampOutro` beat: **9 to 14 spoken words** asking the debate question + `"Follow Oz Unpacked for your daily Australian news."`
+     * Plain spoken text ONLY — NO stage directions, NO markdown, NO emojis, NO hashtags.
 4. `broll_keywords`: 2 to 3 concrete visual English B-roll search phrases (2-3 words each, NO publisher names).
 5. `fb_caption` & `yt_description`: Engaging summary + discussion question.
    CRITICAL: NEVER include any URLs, external links, or `"Source:"` / `"Credit:"` text.

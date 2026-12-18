@@ -10,8 +10,17 @@ import {
   useVideoConfig,
 } from "remotion";
 import { linearTiming, TransitionSeries } from "@remotion/transitions";
-import { slide as slideTransition } from "@remotion/transitions/slide";
-import { wipe as wipeTransition } from "@remotion/transitions/wipe";
+import {
+  AnimatedBarRace,
+  CardFanDeck,
+  FloatingPropCollage,
+  InteractiveAusMap,
+  LiveLineChart,
+  PhysicsCoinGate,
+  SplitTimeline,
+} from "../longform/AdvancedModules";
+import { CameraStage } from "../longform/CameraStage";
+import { resolveTransitionPresentation } from "../longform/CustomTransitions";
 import { CameraMotion, VisualMode, WordTiming } from "../types";
 import {
   ChecklistBoosters,
@@ -77,7 +86,7 @@ function buildChunks(words: WordTiming[]): CaptionChunk[] {
   return chunks;
 }
 
-/** Lower-third word-by-word subtitles adapted to each scene's Navy or Alabaster theme. */
+/** Lower-third word-by-word subtitles strictly inside the Reels/Shorts safe zone. */
 const SceneLowerThirdCaptions: React.FC<{
   scene: StoryboardScene;
   isLight: boolean;
@@ -128,13 +137,13 @@ const SceneLowerThirdCaptions: React.FC<{
       style={{
         position: "absolute",
         left: 44,
-        right: 128, // Safe of Reels/Shorts right-side icons
+        right: 124, // Safe of Reels/Shorts right-side icon stack
         top: 1320, // Safe lower-third zone well above Reels/Shorts bottom UI
         height: 165,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 38,
+        zIndex: 42,
         pointerEvents: "none",
       }}
     >
@@ -192,9 +201,10 @@ const SceneLowerThirdCaptions: React.FC<{
   );
 };
 
-/** Single scene canvas rendering alternating Navy/Alabaster theme + chosen LEGO visual module. */
+/** Single 9:16 scene wrapped inside responsive Virtual Camera + 3-Layer Depth Parallax (`CameraStage`). */
 const StoryboardSceneCanvas: React.FC<{
   scene: StoryboardScene;
+  sceneIdx: number;
   newsPhotoFile?: string;
   brollFile?: string;
   visualMode?: VisualMode;
@@ -203,6 +213,7 @@ const StoryboardSceneCanvas: React.FC<{
   ctaQuestionFallback: string;
 }> = ({
   scene,
+  sceneIdx,
   newsPhotoFile,
   brollFile,
   visualMode,
@@ -222,8 +233,13 @@ const StoryboardSceneCanvas: React.FC<{
         )
       : localSec < (scene.durationSec || scene.duration_sec || 6);
 
-  const driftX = (frame * 0.35) % 64;
-  const driftY = (frame * 0.2) % 64;
+  const advProps = {
+    scene,
+    palette,
+    isSpeaking,
+    topicTitle: keyTakeaway || scene.on_screen_data.headline || "Oz Unpacked",
+    ctaQuestionFallback,
+  };
 
   const moduleProps = {
     scene,
@@ -239,6 +255,27 @@ const StoryboardSceneCanvas: React.FC<{
 
   let content: React.ReactNode;
   switch (scene.visual_module) {
+    case "PhysicsCoinGate":
+      content = <PhysicsCoinGate {...advProps} />;
+      break;
+    case "InteractiveAusMap":
+      content = <InteractiveAusMap {...advProps} />;
+      break;
+    case "LiveLineChart":
+      content = <LiveLineChart {...advProps} />;
+      break;
+    case "AnimatedBarRace":
+      content = <AnimatedBarRace {...advProps} />;
+      break;
+    case "CardFanDeck":
+      content = <CardFanDeck {...advProps} />;
+      break;
+    case "FloatingPropCollage":
+      content = <FloatingPropCollage {...advProps} />;
+      break;
+    case "SplitTimeline":
+      content = <SplitTimeline {...advProps} />;
+      break;
     case "HookGate":
       content = <HookGate {...moduleProps} />;
       break;
@@ -268,37 +305,38 @@ const StoryboardSceneCanvas: React.FC<{
     (Boolean(newsPhotoFile) || Boolean(brollFile));
   const isPhotoScene = scene.visual_module === "MediaKenBurns" && hasPhotoOrVideo;
 
+  const defaultCamMoves = [
+    "zoom_into_data",
+    "map_flyin",
+    "pan_across",
+    "pull_back_reveal",
+    "orbit_focus",
+  ];
+  const cameraMove =
+    scene.camera_move ||
+    (scene.visual_module === "InteractiveAusMap"
+      ? "map_flyin"
+      : scene.visual_module === "SplitTimeline"
+      ? "pan_across"
+      : defaultCamMoves[sceneIdx % defaultCamMoves.length]);
+
   return (
     <AbsoluteFill style={{ backgroundColor: palette.bg, overflow: "hidden" }}>
-      {/* Living Editorial Studio Backdrop (subtle drifting grid + ambient radial glow) */}
-      {!isPhotoScene && (
-        <>
-          <AbsoluteFill
-            style={{
-              zIndex: 0,
-              background: palette.isLight
-                ? `radial-gradient(circle at 82% 16%, ${palette.accentSoft} 0%, transparent 45%), radial-gradient(circle at 18% 82%, rgba(15, 23, 42, 0.05) 0%, transparent 48%), linear-gradient(180deg, ${STYLE_GUIDE.alabaster} 0%, #EEF2F7 100%)`
-                : `radial-gradient(circle at 18% 18%, ${palette.accentSoft} 0%, transparent 48%), radial-gradient(circle at 85% 78%, rgba(245, 158, 11, 0.10) 0%, transparent 46%), linear-gradient(180deg, ${STYLE_GUIDE.navy} 0%, ${STYLE_GUIDE.navyDeep} 100%)`,
-            }}
-          />
-          <AbsoluteFill
-            style={{
-              zIndex: 1,
-              backgroundImage: `linear-gradient(${palette.gridLine} 1px, transparent 1px), linear-gradient(90deg, ${palette.gridLine} 1px, transparent 1px)`,
-              backgroundSize: "64px 64px",
-              backgroundPosition: `${driftX}px ${driftY}px`,
-            }}
-          />
-        </>
-      )}
-
       {/* Scene Audio Track */}
       {scene.audioFile && <Audio src={staticFile(scene.audioFile)} volume={1.0} />}
 
-      {/* Active LEGO Infographic Module (explicit zIndex above backdrop!) */}
-      <AbsoluteFill style={{ zIndex: 10 }}>{content}</AbsoluteFill>
+      {/* Hybrid News Photo / B-Roll OR Advanced Motion Graphics inside responsive Virtual Camera + 3-Layer Parallax */}
+      {isPhotoScene ? (
+        <CameraStage palette={palette} cameraMove={cameraMove} backgroundMedia={content}>
+          <div />
+        </CameraStage>
+      ) : (
+        <CameraStage palette={palette} cameraMove={cameraMove}>
+          {content}
+        </CameraStage>
+      )}
 
-      {/* Word-by-Word Highlighted Lower-Third Subtitles (hidden on final StampOutro once finished) */}
+      {/* Bold Word-by-Word Highlighted Lower-Third Subtitles inside Safe Zone */}
       <SceneLowerThirdCaptions
         scene={scene}
         isLight={isPhotoScene ? false : palette.isLight}
@@ -327,7 +365,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
 
   const safeScenes = scenes || [];
   const sceneDurations = safeScenes.map((s) =>
-    Math.max(75, Number(s.durationInFrames) || Math.ceil((Number(s.duration_sec) || 8) * fps))
+    Math.max(75, Number(s.durationInFrames) || Math.ceil((Number(s.duration_sec) || 6) * fps))
   );
 
   const sceneStarts = useMemo(() => {
@@ -359,7 +397,6 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
     activeScene?.accent_color || "mint"
   );
 
-  // Compute global speech segments across scenes for smooth voice-reactive BGM ducking
   const speechSegments = useMemo(() => {
     const raw: Array<{ start: number; end: number }> = [];
     for (let i = 0; i < safeScenes.length; i++) {
@@ -393,7 +430,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: STYLE_GUIDE.navy }}>
-      {/* Optional Legacy Single Audio Fallback (only if per-scene audio files aren't set) */}
+      {/* Optional Legacy Single Audio Fallback */}
       {fallbackAudioFile && !safeScenes.some((s) => s.audioFile) && (
         <Audio src={staticFile(fallbackAudioFile)} volume={1.0} />
       )}
@@ -438,7 +475,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         />
       )}
 
-      {/* Per-Scene Synced SFX Hits (whoosh / chime / pop / stamp / ding) */}
+      {/* Per-Scene Synced SFX Hits */}
       {sfxFiles &&
         safeScenes.map((scene, idx) => {
           const sfxPath = sfxFiles[scene.sfx] || sfxFiles.whoosh;
@@ -454,25 +491,20 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
           );
         })}
 
-      {/* Alternating Navy / Alabaster Dynamic Storyboard Scene Sequence */}
+      {/* Fast-Paced Alternating Scenes with 5 Non-Repeating Beat-Driven Custom Transitions */}
       <TransitionSeries>
         {safeScenes.map((scene, idx) => (
           <React.Fragment key={`sb-scene-${idx}`}>
-            {idx > 0 &&
-              (idx % 2 === 1 ? (
-                <TransitionSeries.Transition
-                  presentation={slideTransition({ direction: "from-right" })}
-                  timing={linearTiming({ durationInFrames: STORYBOARD_TRANSITION_FRAMES })}
-                />
-              ) : (
-                <TransitionSeries.Transition
-                  presentation={wipeTransition({ direction: "from-left" })}
-                  timing={linearTiming({ durationInFrames: STORYBOARD_TRANSITION_FRAMES })}
-                />
-              ))}
+            {idx > 0 && (
+              <TransitionSeries.Transition
+                presentation={resolveTransitionPresentation(scene.transition_in, idx)}
+                timing={linearTiming({ durationInFrames: STORYBOARD_TRANSITION_FRAMES })}
+              />
+            )}
             <TransitionSeries.Sequence durationInFrames={sceneDurations[idx]}>
               <StoryboardSceneCanvas
                 scene={scene}
+                sceneIdx={idx}
                 newsPhotoFile={newsPhotoFile}
                 brollFile={brollFile}
                 visualMode={visualMode}
@@ -485,7 +517,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         ))}
       </TransitionSeries>
 
-      {/* Minimal Top Brand Header (adapts cleanly to Navy vs Alabaster — ZERO SOURCE/PHOTO overlays) */}
+      {/* Minimal Adaptive Top Brand Header (ZERO SOURCE/PHOTO overlays) */}
       <div
         style={{
           position: "absolute",
@@ -495,7 +527,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          zIndex: 44,
+          zIndex: 48,
           pointerEvents: "none",
         }}
       >
@@ -513,14 +545,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
               : "0 8px 22px rgba(0, 0, 0, 0.42)",
           }}
         >
-          <div
-            style={{
-              width: 11,
-              height: 11,
-              borderRadius: "50%",
-              background: activePalette.accent,
-            }}
-          />
+          <div style={{ width: 11, height: 11, borderRadius: "50%", background: activePalette.accent }} />
           <span
             style={{
               fontFamily: STYLE_GUIDE.fontHeading,
@@ -570,14 +595,14 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         </div>
       </div>
 
-      {/* Slim Bottom Safe-Zone Progress Bar + Scene Indicator Dots */}
+      {/* Slim Bottom Safe-Zone Progress Bar */}
       <div
         style={{
           position: "absolute",
-          left: 48,
-          right: 128,
+          left: 44,
+          right: 124,
           top: 1512,
-          zIndex: 44,
+          zIndex: 48,
           pointerEvents: "none",
         }}
       >
