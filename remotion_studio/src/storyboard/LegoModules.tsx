@@ -12,13 +12,15 @@ import {
 } from "remotion";
 import { CameraMotion, VisualMode } from "../types";
 import {
+  DebatePollCtaCard,
   getGlassCardSurface,
   GlassSpecularSweep,
 } from "../longform/AdvancedModules";
-import { SamRig } from "../longform/SamRig";
 import { CompactSamBadge } from "./CompactSamBadge";
 import {
+  CtaPoll,
   ScenePalette,
+  SfxFileMap,
   StoryboardScene,
   STYLE_GUIDE,
 } from "./types";
@@ -33,6 +35,9 @@ export interface ModuleRenderProps {
   keyTakeaway?: string;
   cameraMotion: CameraMotion;
   ctaQuestionFallback: string;
+  ctaPollFallback?: CtaPoll | null;
+  category?: string;
+  sfxFiles?: SfxFileMap;
 }
 
 /** Shared safe vertical stage: starts below top header (156px), ends cleanly above lower-third captions (1304px). */
@@ -1761,117 +1766,19 @@ export const StampOutro: React.FC<ModuleRenderProps> = ({
   palette,
   isSpeaking,
   ctaQuestionFallback,
+  ctaPollFallback,
+  category,
+  sfxFiles,
 }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const osd = scene.on_screen_data;
-
-  const stampSlam = spring({
-    frame: Math.max(0, frame - 4),
-    fps,
-    config: { damping: 10, stiffness: 260, mass: 0.7 },
-  });
-  const cardPop = spring({
-    frame: Math.max(0, frame - 12),
-    fps,
-    config: { damping: 14, stiffness: 170 },
-  });
-  const pulse = 1 + 0.04 * Math.sin(frame / 6);
-
-  const question = osd.cta_question || ctaQuestionFallback || "What do you make of this?";
-
   return (
-    <div
-      style={{
-        position: "absolute",
-        top: 156,
-        left: 48,
-        right: 128,
-        bottom: 616,
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        textAlign: "center",
-      }}
-    >
-      {/* Articulated Celebrating Sam Rig */}
-      <div style={{ marginBottom: 14 }}>
-        <SamRig
-          pose={scene.sam_pose || "celebrating"}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          height={240}
-          wordTimings={scene.word_timings || scene.wordTimings}
-          tone="tip_excited"
-        />
-      </div>
-
-      {/* Animated Ink Stamp Slam */}
-      <div
-        style={{
-          display: "inline-block",
-          padding: "16px 38px",
-          borderRadius: 16,
-          border: `5px solid ${palette.accent}`,
-          background: palette.accentSoft,
-          transform: `rotate(-4deg) scale(${interpolate(stampSlam, [0, 1], [1.75, 1.0])})`,
-          opacity: stampSlam,
-          marginBottom: 38,
-        }}
-      >
-        <span
-          style={{
-            fontFamily: STYLE_GUIDE.fontHeading,
-            fontWeight: 800,
-            fontSize: 36,
-            letterSpacing: "0.14em",
-            color: palette.accent,
-          }}
-        >
-          OZ UNPACKED
-        </span>
-      </div>
-
-      {/* Debate CTA Question */}
-      <div
-        style={{
-          fontFamily: STYLE_GUIDE.fontHeading,
-          fontWeight: 800,
-          fontSize: 60,
-          lineHeight: 1.1,
-          color: palette.textPrimary,
-          marginBottom: 40,
-          transform: `translateY(${(1 - cardPop) * 20}px)`,
-          opacity: cardPop,
-        }}
-      >
-        {question}
-      </div>
-
-      {/* Pulsing Follow CTA Pill */}
-      <div
-        style={{
-          padding: "22px 44px",
-          borderRadius: 999,
-          background: palette.accent,
-          color: palette.accentFg,
-          boxShadow: `0 14px 36px ${palette.accentSoft}`,
-          transform: `scale(${pulse * (0.9 + cardPop * 0.1)})`,
-          opacity: cardPop,
-        }}
-      >
-        <span
-          style={{
-            fontFamily: STYLE_GUIDE.fontHeading,
-            fontWeight: 800,
-            fontSize: 28,
-            letterSpacing: "0.04em",
-          }}
-        >
-          Follow @OzUnpacked for daily updates
-        </span>
-      </div>
-    </div>
+    <DebatePollCtaCard
+      scene={scene}
+      palette={palette}
+      isSpeaking={isSpeaking}
+      ctaQuestionFallback={ctaQuestionFallback}
+      ctaPollFallback={ctaPollFallback}
+      category={category}
+      sfxFiles={sfxFiles}
+    />
   );
 };

@@ -124,6 +124,21 @@ class StoryboardDataItem(BaseModel):
     subtext: str = Field(default="", description="Optional crisp 3-8 word detail for cards or timelines.")
 
 
+class CtaPoll(BaseModel):
+    question: str = Field(
+        default="",
+        description="Short debate-sparking poll question tied directly to the story (max 7 words, e.g. 'Fair or too strict?').",
+    )
+    option_a: str = Field(
+        default="",
+        description="Crisp 1-3 word Option A label (e.g. 'Fair').",
+    )
+    option_b: str = Field(
+        default="",
+        description="Crisp 1-3 word Option B label (e.g. 'Too strict').",
+    )
+
+
 class StoryboardOnScreenData(BaseModel):
     headline: str = Field(description="Punchy bold scene headline (3-6 words).")
     subtitle: str = Field(default="", description="Short clarifying line (max 12 words).")
@@ -142,6 +157,10 @@ class StoryboardOnScreenData(BaseModel):
     threshold_label: str = Field(default="", description="Optional threshold callout label, or ''.")
     threshold_value: float = Field(default=0.0, description="Optional numeric cutoff threshold.")
     cta_question: str = Field(default="", description="Debate-sparking CTA question for StampOutro (max 7 words).")
+    cta_poll: Optional[CtaPoll] = Field(
+        default=None,
+        description="For StampOutro: interactive-style A/B debate poll tied directly to the story ({question, option_a, option_b}).",
+    )
     sam_note: str = Field(default="", description="Short 2-5 word Sam speech bubble reaction.")
     map_cities: List[str] = Field(
         default_factory=list,
@@ -217,6 +236,10 @@ class StoryboardVideoPayload(BaseModel):
     )
     cta_question: str = Field(
         description="Short debate-sparking question for StampOutro (max 7 words, e.g. 'Fair call or way too far?')."
+    )
+    cta_poll: Optional[CtaPoll] = Field(
+        default=None,
+        description="Story-specific A/B debate poll for StampOutro ({question, option_a, option_b}, e.g. {'question': 'Fair or too strict?', 'option_a': 'Fair', 'option_b': 'Too strict'}).",
     )
     fb_caption: str = Field(
         description=(
@@ -416,12 +439,87 @@ def _normalize_scene_items(
     return items
 
 
+_DEFAULT_CTA_POLL_BY_CATEGORY: Dict[str, Dict[str, str]] = {
+    "BREAKING": {
+        "question": "Right call or overreaction?",
+        "option_a": "Right call",
+        "option_b": "Overreaction",
+    },
+    "FINANCE": {
+        "question": "Enough relief or too little?",
+        "option_a": "Helps budgets",
+        "option_b": "Too little",
+    },
+    "VISA_LAW": {
+        "question": "Fair rule or too strict?",
+        "option_a": "Fair rule",
+        "option_b": "Too strict",
+    },
+    "WEATHER": {
+        "question": "Are locals prepared enough?",
+        "option_a": "Prepared",
+        "option_b": "Need more",
+    },
+    "AUSTRALIA": {
+        "question": "Good move or wrong call?",
+        "option_a": "Good move",
+        "option_b": "Wrong call",
+    },
+}
+
+
+def _normalize_cta_poll(
+    raw_poll: Any,
+    fallback_question: str,
+    category: str,
+) -> Dict[str, str]:
+    """
+    Normalize a story-specific `{question, option_a, option_b}` poll object with clean
+    word-length limits and a category-based fallback whenever omitted or incomplete.
+    """
+    defaults = _DEFAULT_CTA_POLL_BY_CATEGORY.get(
+        str(category or "AUSTRALIA").upper(),
+        _DEFAULT_CTA_POLL_BY_CATEGORY["AUSTRALIA"],
+    )
+    poll_dict = raw_poll if isinstance(raw_poll, dict) else {}
+
+    raw_q = strip_source_and_credit_links(
+        str(poll_dict.get("question") or fallback_question or defaults["question"])
+    ).strip()
+    q_clean = _clamp_words(raw_q, 7).rstrip(".,!;:")
+    if not q_clean:
+        q_clean = defaults["question"]
+    elif not q_clean.endswith("?"):
+        q_clean = f"{q_clean}?"
+
+    opt_a = _clamp_words(
+        strip_source_and_credit_links(str(poll_dict.get("option_a") or "")), 3
+    ).strip(" .,!?:;-")
+    opt_b = _clamp_words(
+        strip_source_and_credit_links(str(poll_dict.get("option_b") or "")), 3
+    ).strip(" .,!?:;-")
+
+    if not opt_a:
+        opt_a = defaults["option_a"]
+    if not opt_b or opt_b.lower() == opt_a.lower():
+        opt_b = defaults["option_b"]
+        if opt_b.lower() == opt_a.lower():
+            opt_b = "Disagree"
+
+    return {
+        "question": q_clean,
+        "option_a": opt_a[:22],
+        "option_b": opt_b[:22],
+    }
+
+
 def _normalize_storyboard_scenes(
     raw_scenes: Any,
     hook: str,
     cta_question: str,
     key_takeaway: str,
     category: str,
+    cta_poll: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Guarantee 4-5 crisp storyboard scenes with:
@@ -597,6 +695,18 @@ def _normalize_storyboard_scenes(
         if scene_cta and not scene_cta.endswith("?"):
             scene_cta = scene_cta.rstrip(".!,;:") + "?"
 
+        scene_poll = (
+            _normalize_cta_poll(
+                osd_raw.get("cta_poll") or cta_poll,
+                fallback_question=scene_cta or cta_question,
+                category=category,
+            )
+            if (is_last or module == "StampOutro")
+            else None
+        )
+        if scene_poll:
+            scene_cta = scene_poll["question"]
+
         sam_note = _clamp_words(strip_source_and_credit_links(str(osd_raw.get("sam_note") or "")), 6)
         map_cities = [
             strip_source_and_credit_links(str(c)).strip()[:18]
@@ -636,6 +746,7 @@ def _normalize_storyboard_scenes(
                     "threshold_label": threshold_label,
                     "threshold_value": threshold_value,
                     "cta_question": scene_cta,
+                    "cta_poll": scene_poll,
                     "sam_note": sam_note,
                     "map_cities": map_cities,
                     "prop_focus": prop_focus,
@@ -714,6 +825,14 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Dict[st
     category = raw_cat if raw_cat in VALID_REEL_CATEGORIES else _infer_reel_category(article, hook)
     data["category"] = category
 
+    normalized_poll = _normalize_cta_poll(
+        data.get("cta_poll"),
+        fallback_question=cta_clean,
+        category=category,
+    )
+    data["cta_poll"] = normalized_poll
+    data["cta_question"] = normalized_poll["question"]
+
     raw_takeaway = strip_source_and_credit_links(str(data.get("key_takeaway") or "")).strip()
     if not raw_takeaway:
         raw_takeaway = _clamp_words(str(article.get("summary") or hook), 12)
@@ -722,9 +841,10 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Dict[st
     scenes = _normalize_storyboard_scenes(
         raw_scenes=data.get("scenes") or data.get("storyboard_scenes"),
         hook=hook,
-        cta_question=cta_clean,
+        cta_question=normalized_poll["question"],
         key_takeaway=data["key_takeaway"],
         category=category,
+        cta_poll=normalized_poll,
     )
     data["scenes"] = scenes
     data["storyboard_scenes"] = scenes
@@ -827,7 +947,8 @@ STRICT STORYBOARD RULES:
      * `"CardFanDeck"`: 3D-perspective flipping cards with glass shimmer sweep (2-3 `items`).
      * `"FloatingPropCollage"`: Custom animated vector props (`prop_focus`: `"passport_stamp"`, `"spinning_coin"`, `"ticking_clock"`, `"aeroplane"`, or `"gavel"`).
      * `"SplitTimeline"`: Continuous SVG timeline rail drawing downward with popping milestone nodes.
-     * Final Scene: ALWAYS `"StampOutro"` (articulated celebrating Sam + slamming `OZ UNPACKED` stamp + debate CTA).
+     * Final Scene: ALWAYS `"StampOutro"` (articulated celebrating Sam + slamming `OZ UNPACKED` stamp + story-specific A/B debate poll CTA).
+   - **`cta_poll`** (top-level AND on the final `StampOutro` scene's `on_screen_data`): Include `{{"question": "<max 7 words?>", "option_a": "<1-3 words>", "option_b": "<1-3 words>"}}` directly tied to this story (e.g., `"Fair or too strict?"` -> `"Fair"` / `"Too strict"`).
    - **ARTICULATED SAM, CAMERA & TRANSITIONS (never repeat back-to-back!)**:
      * `sam_pose`: `"walking_in"`, `"pointing_at_graph"`, `"surprised_jump"`, `"thinking_tilt"`, or `"celebrating"` + crisp 2-5 word `sam_note`.
      * `camera_move`: `"zoom_into_data"`, `"map_flyin"`, `"pan_across"`, `"pull_back_reveal"`, or `"orbit_focus"`.

@@ -6,6 +6,7 @@ import {
   useVideoConfig,
 } from "remotion";
 import {
+  CtaPoll,
   ScenePalette,
   SfxFileMap,
   StoryboardDataItem,
@@ -2520,6 +2521,507 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
         </div>
       </div>
     </div>
+    </>
+  );
+};
+
+// ============================================================================
+// 8. DebatePollCtaCard (9:16 Interactive-Style Story Poll Outro Card)
+// ============================================================================
+export function resolveCtaPoll(
+  scenePoll?: CtaPoll | null,
+  fallbackPoll?: CtaPoll | null,
+  ctaQuestionFallback?: string,
+  category?: string
+): CtaPoll {
+  const cat = String(category || "AUSTRALIA").toUpperCase();
+  const defaults: CtaPoll = cat.includes("BREAKING")
+    ? { question: "Right call or overreaction?", option_a: "Right call", option_b: "Overreaction" }
+    : cat.includes("FINANCE") || cat.includes("COST") || cat.includes("TAX")
+    ? { question: "Enough relief or too little?", option_a: "Helps budgets", option_b: "Too little" }
+    : cat.includes("VISA") || cat.includes("LAW")
+    ? { question: "Fair rule or too strict?", option_a: "Fair rule", option_b: "Too strict" }
+    : cat.includes("WEATHER")
+    ? { question: "Are locals prepared enough?", option_a: "Prepared", option_b: "Need more" }
+    : { question: "Good move or wrong call?", option_a: "Good move", option_b: "Wrong call" };
+
+  const picked = scenePoll || fallbackPoll;
+  const question =
+    String(picked?.question || ctaQuestionFallback || defaults.question).trim() ||
+    defaults.question;
+  const option_a = String(picked?.option_a || defaults.option_a).trim() || defaults.option_a;
+  const option_b = String(picked?.option_b || defaults.option_b).trim() || defaults.option_b;
+  return { question, option_a, option_b };
+}
+
+export interface DebatePollCtaCardProps {
+  scene: StoryboardScene;
+  palette: ScenePalette;
+  isSpeaking: boolean;
+  ctaQuestionFallback: string;
+  ctaPollFallback?: CtaPoll | null;
+  category?: string;
+  sfxFiles?: SfxFileMap;
+}
+
+/**
+ * 9:16 Reel Interactive-Style Debate / Poll CTA End Card:
+ * - Articulated celebrating SamRig + slamming `OZ UNPACKED` stamp
+ * - Glassmorphic poll container with story-specific question + two animated A / B voting pills
+ * - Subtle pulsing `COMMENT A OR B` engagement nudge + compact `OZ UNPACKED` follow badge
+ */
+export const DebatePollCtaCard: React.FC<DebatePollCtaCardProps> = ({
+  scene,
+  palette,
+  isSpeaking,
+  ctaQuestionFallback,
+  ctaPollFallback,
+  category,
+  sfxFiles,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const osd = scene.on_screen_data;
+
+  const words = React.useMemo(() => normalizeSceneWordTimings(scene, fps), [scene, fps]);
+  const poll = resolveCtaPoll(
+    osd.cta_poll,
+    ctaPollFallback,
+    osd.cta_question || ctaQuestionFallback,
+    category
+  );
+
+  const stampSlam = spring({
+    frame: Math.max(0, frame - 3),
+    fps,
+    config: { damping: 10, stiffness: 260, mass: 0.7 },
+  });
+  const cardEnter = spring({
+    frame: Math.max(0, frame - 8),
+    fps,
+    config: { damping: 13, stiffness: 175, mass: 0.75 },
+  });
+  const pillAPop = spring({
+    frame: Math.max(0, frame - 13),
+    fps,
+    config: { damping: 10.5, stiffness: 200, mass: 0.65 },
+  });
+  const pillBPop = spring({
+    frame: Math.max(0, frame - 20),
+    fps,
+    config: { damping: 10.5, stiffness: 200, mass: 0.65 },
+  });
+  const followPop = spring({
+    frame: Math.max(0, frame - 26),
+    fps,
+    config: { damping: 14, stiffness: 185 },
+  });
+
+  const nudgePulse = 1 + 0.045 * Math.sin(frame / 6.5);
+  const nudgeGlow = 0.45 + 0.45 * (0.5 + 0.5 * Math.sin(frame / 6.5));
+  const pollCardGlass = getGlassCardSurface(palette, false);
+
+  const pollOptionGlass = (accentHex: string): React.CSSProperties => ({
+    position: "relative",
+    overflow: "hidden",
+    borderRadius: 22,
+    padding: "20px 22px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 16,
+    background: palette.isLight
+      ? "linear-gradient(155deg, rgba(255,255,255,0.97) 0%, rgba(248,250,252,0.90) 100%)"
+      : "linear-gradient(155deg, rgba(30,41,59,0.94) 0%, rgba(15,23,42,0.88) 100%)",
+    border: `2.5px solid ${accentHex}`,
+    boxShadow: palette.isLight
+      ? `0 12px 28px rgba(15,23,42,0.10), inset 0 1.5px 0 rgba(255,255,255,0.95)`
+      : `0 14px 32px rgba(2,6,23,0.48), inset 0 1.5px 0 rgba(248,250,252,0.18)`,
+  });
+
+  return (
+    <>
+      {sfxFiles && (
+        <>
+          <SfxTrigger from={3} cue="stamp_thud" sfxFiles={sfxFiles} volume={0.18} durationInFrames={18} />
+          <SfxTrigger from={13} cue="pop" sfxFiles={sfxFiles} volume={0.11} durationInFrames={10} />
+          <SfxTrigger from={20} cue="pop" sfxFiles={sfxFiles} volume={0.11} durationInFrames={10} />
+        </>
+      )}
+
+      <div
+        style={{
+          position: "absolute",
+          top: 146,
+          left: 44,
+          right: 124,
+          bottom: 604, // Ends at y=1316 cleanly above captions (top: 1340)
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+        }}
+      >
+        {/* Top Row: Compact Articulated Celebrating Sam + Slamming OZ UNPACKED Stamp */}
+        <div
+          style={{
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 24,
+            flexShrink: 0,
+          }}
+        >
+          <SamRig
+            pose={scene.sam_pose || "celebrating"}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            height={196}
+            wordTimings={words}
+            tone="tip_excited"
+          />
+
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10 }}>
+            <div
+              style={{
+                display: "inline-block",
+                padding: "12px 26px",
+                borderRadius: 14,
+                border: `4.5px solid ${palette.accent}`,
+                background: palette.accentSoft,
+                transform: `rotate(-3.5deg) scale(${interpolate(stampSlam, [0, 1], [1.65, 1.0]).toFixed(3)})`,
+                opacity: Math.min(1, 0.85 + stampSlam * 0.15),
+                boxShadow: `0 12px 28px ${palette.accentSoft}`,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 30,
+                  letterSpacing: "0.13em",
+                  color: palette.accent,
+                }}
+              >
+                OZ UNPACKED
+              </span>
+            </div>
+            <span
+              style={{
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: 17,
+                letterSpacing: "0.12em",
+                color: palette.textSecondary,
+                textTransform: "uppercase",
+                paddingLeft: 4,
+              }}
+            >
+              YOUR VERDICT
+            </span>
+          </div>
+        </div>
+
+        {/* Main Glassmorphic Interactive-Style Debate / Poll Card */}
+        <div
+          style={{
+            width: "100%",
+            flex: 1,
+            borderRadius: 30,
+            ...pollCardGlass,
+            padding: "30px 28px",
+            position: "relative",
+            overflow: "hidden",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            gap: 20,
+            transform: `translateY(${(1 - cardEnter) * 20}px) scale(${(0.95 + cardEnter * 0.05).toFixed(4)})`,
+            opacity: Math.min(1, 0.85 + cardEnter * 0.15),
+          }}
+        >
+          <GlassSpecularSweep frame={frame} isLight={palette.isLight} period={130} travelPx={1040} />
+
+          {/* Debate Poll Question */}
+          <div style={{ position: "relative", zIndex: 6, textAlign: "center" }}>
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "6px 16px",
+                borderRadius: 999,
+                background: palette.accentSoft,
+                border: `1.5px solid ${palette.accent}`,
+                marginBottom: 14,
+              }}
+            >
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  background: palette.accent,
+                  display: "inline-block",
+                }}
+              />
+              <span
+                style={{
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 15,
+                  letterSpacing: "0.11em",
+                  color: palette.accent,
+                  textTransform: "uppercase",
+                }}
+              >
+                QUICK POLL
+              </span>
+            </div>
+
+            <div
+              style={{
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: poll.question.length > 26 ? 40 : 46,
+                lineHeight: 1.08,
+                letterSpacing: "-0.02em",
+                color: palette.textPrimary,
+              }}
+            >
+              {poll.question}
+            </div>
+          </div>
+
+          {/* Two Crisp Glassmorphic Voting Pills (Option A & Option B) */}
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 16,
+              position: "relative",
+              zIndex: 6,
+            }}
+          >
+            {/* Option A Pill (Emerald Mint #10B981) */}
+            <div
+              style={{
+                ...pollOptionGlass(STYLE_GUIDE.mint),
+                transform: `translateX(${((1 - pillAPop) * -36).toFixed(1)}px) scale(${(0.92 + pillAPop * 0.08).toFixed(4)})`,
+                opacity: pillAPop,
+              }}
+            >
+              <GlassSpecularSweep
+                frame={frame}
+                isLight={palette.isLight}
+                delayFrames={10}
+                period={120}
+                travelPx={860}
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 18, position: "relative", zIndex: 5 }}>
+                <div
+                  style={{
+                    width: 54,
+                    height: 54,
+                    borderRadius: 16,
+                    background: STYLE_GUIDE.mint,
+                    color: "#FFFFFF",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontFamily: STYLE_GUIDE.fontHeading,
+                    fontWeight: 800,
+                    fontSize: 28,
+                    boxShadow: "0 6px 16px rgba(16, 185, 129, 0.36)",
+                    flexShrink: 0,
+                  }}
+                >
+                  A
+                </div>
+                <span
+                  style={{
+                    fontFamily: STYLE_GUIDE.fontHeading,
+                    fontWeight: 800,
+                    fontSize: 32,
+                    color: palette.textPrimary,
+                    lineHeight: 1.1,
+                  }}
+                >
+                  {poll.option_a}
+                </span>
+              </div>
+              <div
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 999,
+                  background: "rgba(16, 185, 129, 0.16)",
+                  border: "1.5px solid #10B981",
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 16,
+                  letterSpacing: "0.08em",
+                  color: STYLE_GUIDE.mint,
+                  position: "relative",
+                  zIndex: 5,
+                }}
+              >
+                VOTE A
+              </div>
+            </div>
+
+            {/* Option B Pill (Coral Red #F43F5E) */}
+            <div
+              style={{
+                ...pollOptionGlass(STYLE_GUIDE.coral),
+                transform: `translateX(${((1 - pillBPop) * 36).toFixed(1)}px) scale(${(0.92 + pillBPop * 0.08).toFixed(4)})`,
+                opacity: pillBPop,
+              }}
+            >
+              <GlassSpecularSweep
+                frame={frame}
+                isLight={palette.isLight}
+                delayFrames={28}
+                period={120}
+                travelPx={860}
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 18, position: "relative", zIndex: 5 }}>
+                <div
+                  style={{
+                    width: 54,
+                    height: 54,
+                    borderRadius: 16,
+                    background: STYLE_GUIDE.coral,
+                    color: "#FFFFFF",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontFamily: STYLE_GUIDE.fontHeading,
+                    fontWeight: 800,
+                    fontSize: 28,
+                    boxShadow: "0 6px 16px rgba(244, 63, 94, 0.36)",
+                    flexShrink: 0,
+                  }}
+                >
+                  B
+                </div>
+                <span
+                  style={{
+                    fontFamily: STYLE_GUIDE.fontHeading,
+                    fontWeight: 800,
+                    fontSize: 32,
+                    color: palette.textPrimary,
+                    lineHeight: 1.1,
+                  }}
+                >
+                  {poll.option_b}
+                </span>
+              </div>
+              <div
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 999,
+                  background: "rgba(244, 63, 94, 0.16)",
+                  border: "1.5px solid #F43F5E",
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 16,
+                  letterSpacing: "0.08em",
+                  color: STYLE_GUIDE.coral,
+                  position: "relative",
+                  zIndex: 5,
+                }}
+              >
+                VOTE B
+              </div>
+            </div>
+          </div>
+
+          {/* Subtle Pulsing "COMMENT A OR B" Nudge */}
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              position: "relative",
+              zIndex: 6,
+            }}
+          >
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "10px 24px",
+                borderRadius: 999,
+                background: "rgba(245, 158, 11, 0.16)",
+                border: "2px solid #F59E0B",
+                boxShadow: `0 0 20px rgba(245, 158, 11, ${(nudgeGlow * 0.45).toFixed(2)})`,
+                transform: `scale(${nudgePulse.toFixed(4)})`,
+              }}
+            >
+              <span
+                style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: "50%",
+                  background: STYLE_GUIDE.amber,
+                  opacity: nudgeGlow,
+                  display: "inline-block",
+                }}
+              />
+              <span
+                style={{
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 20,
+                  letterSpacing: "0.10em",
+                  color: palette.isLight ? STYLE_GUIDE.navy : STYLE_GUIDE.amber,
+                }}
+              >
+                COMMENT A OR B
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Compact OZ UNPACKED Follow Badge */}
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 12,
+            padding: "14px 30px",
+            borderRadius: 999,
+            background: palette.accent,
+            color: palette.accentFg,
+            boxShadow: `0 12px 30px ${palette.accentSoft}, inset 0 1.5px 0 rgba(255,255,255,0.38)`,
+            transform: `translateY(${((1 - followPop) * 14).toFixed(1)}px) scale(${(0.94 + followPop * 0.06).toFixed(4)})`,
+            opacity: followPop,
+            flexShrink: 0,
+          }}
+        >
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: "50%",
+              background: palette.accentFg,
+              display: "inline-block",
+            }}
+          />
+          <span
+            style={{
+              fontFamily: STYLE_GUIDE.fontHeading,
+              fontWeight: 800,
+              fontSize: 22,
+              letterSpacing: "0.05em",
+            }}
+          >
+            Follow @OzUnpacked • Daily Aus Updates
+          </span>
+        </div>
+      </div>
     </>
   );
 };

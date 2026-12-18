@@ -41,6 +41,7 @@ import {
   normalizeSceneWordTimings,
 } from "./wordSync";
 import {
+  CtaPoll,
   getScenePalette,
   SfxFileMap,
   STORYBOARD_TRANSITION_FRAMES,
@@ -52,6 +53,7 @@ interface StoryboardCompositionProps {
   scenes: StoryboardScene[];
   category: string;
   ctaQuestion: string;
+  ctaPoll?: CtaPoll | null;
   keyTakeaway?: string;
   newsPhotoFile?: string;
   brollFile?: string;
@@ -187,6 +189,7 @@ const StoryboardSceneCanvas: React.FC<{
   keyTakeaway?: string;
   cameraMotion: CameraMotion;
   ctaQuestionFallback: string;
+  ctaPollFallback?: CtaPoll | null;
   sfxFiles?: SfxFileMap;
 }> = ({
   scene,
@@ -198,6 +201,7 @@ const StoryboardSceneCanvas: React.FC<{
   keyTakeaway,
   cameraMotion,
   ctaQuestionFallback,
+  ctaPollFallback,
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
@@ -232,6 +236,9 @@ const StoryboardSceneCanvas: React.FC<{
     keyTakeaway,
     cameraMotion,
     ctaQuestionFallback,
+    ctaPollFallback,
+    category,
+    sfxFiles,
   };
 
   let content: React.ReactNode;
@@ -381,6 +388,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
   scenes,
   category,
   ctaQuestion,
+  ctaPoll,
   keyTakeaway,
   newsPhotoFile,
   brollFile,
@@ -602,6 +610,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
                   keyTakeaway={keyTakeaway}
                   cameraMotion={cameraMotion}
                   ctaQuestionFallback={ctaQuestion}
+                  ctaPollFallback={ctaPoll}
                   sfxFiles={sfxFiles}
                 />
               </TransitionSeries.Sequence>

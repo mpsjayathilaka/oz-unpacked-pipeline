@@ -58,6 +58,12 @@ export interface StoryboardDataItem {
   subtext?: string;
 }
 
+export interface CtaPoll {
+  question: string;
+  option_a: string;
+  option_b: string;
+}
+
 export interface StoryboardOnScreenData {
   headline: string;
   subtitle?: string;
@@ -67,6 +73,7 @@ export interface StoryboardOnScreenData {
   threshold_label?: string;
   threshold_value?: number;
   cta_question?: string;
+  cta_poll?: CtaPoll | null;
   sam_note?: string;
   map_cities?: string[];
   prop_focus?: PropFocusKind | string;

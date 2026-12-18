@@ -1,4 +1,4 @@
-import type { SfxFileMap, StoryboardScene } from "./storyboard/types";
+import type { CtaPoll, SfxFileMap, StoryboardScene } from "./storyboard/types";
 
 export type VisualType =
   | "stat_counter"
@@ -122,6 +122,7 @@ export interface GeneratedPayload {
   broll_keywords?: string[];
   slides: InfographicSlide[];
   cta_question?: string;
+  cta_poll?: CtaPoll | null;
   fb_caption: string;
   yt_title: string;
   yt_description: string;
