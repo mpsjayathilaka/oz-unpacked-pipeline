@@ -1789,6 +1789,8 @@ export const StampOutro: React.FC<ModuleRenderProps> = ({
           isSpeaking={isSpeaking}
           palette={palette}
           height={240}
+          wordTimings={scene.word_timings || scene.wordTimings}
+          tone="tip_excited"
         />
       </div>
 

@@ -171,12 +171,13 @@ const WidescreenLowerThirdCaptions: React.FC<{
 const WidescreenSceneCanvas: React.FC<{
   scene: StoryboardScene;
   sceneIdx: number;
+  category: string;
   mediaPhotoFile?: string;
   visualMode?: VisualMode;
   ctaQuestionFallback: string;
   topicTitle: string;
   sfxFiles?: SfxFileMap;
-}> = ({ scene, sceneIdx, mediaPhotoFile, visualMode, ctaQuestionFallback, topicTitle, sfxFiles }) => {
+}> = ({ scene, sceneIdx, category, mediaPhotoFile, visualMode, ctaQuestionFallback, topicTitle, sfxFiles }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = getScenePalette(scene.bg_theme, scene.accent_color);
@@ -196,6 +197,7 @@ const WidescreenSceneCanvas: React.FC<{
     topicTitle,
     ctaQuestionFallback,
     sfxFiles,
+    category,
   };
 
   const legacyProps = {
@@ -441,6 +443,7 @@ export const WidescreenStoryboardComposition: React.FC<WidescreenStoryboardProps
               <WidescreenSceneCanvas
                 scene={scene}
                 sceneIdx={idx}
+                category={category}
                 mediaPhotoFile={mediaPhotoFile}
                 visualMode={visualMode}
                 ctaQuestionFallback={ctaQuestion}

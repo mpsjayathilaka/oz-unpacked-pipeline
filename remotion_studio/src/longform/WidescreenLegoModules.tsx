@@ -1718,6 +1718,8 @@ export const StampOutro16x9: React.FC<WidescreenModuleProps> = ({
           isSpeaking={isSpeaking}
           palette={palette}
           height={235}
+          wordTimings={scene.word_timings || scene.wordTimings}
+          tone="tip_excited"
         />
 
         <div

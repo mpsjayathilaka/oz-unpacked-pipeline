@@ -177,6 +177,7 @@ const SceneLowerThirdCaptions: React.FC<{
 const StoryboardSceneCanvas: React.FC<{
   scene: StoryboardScene;
   sceneIdx: number;
+  category: string;
   newsPhotoFile?: string;
   brollFile?: string;
   visualMode?: VisualMode;
@@ -187,6 +188,7 @@ const StoryboardSceneCanvas: React.FC<{
 }> = ({
   scene,
   sceneIdx,
+  category,
   newsPhotoFile,
   brollFile,
   visualMode,
@@ -214,6 +216,7 @@ const StoryboardSceneCanvas: React.FC<{
     topicTitle: keyTakeaway || scene.on_screen_data.headline || "Oz Unpacked",
     ctaQuestionFallback,
     sfxFiles,
+    category,
   };
 
   const moduleProps = {
@@ -477,6 +480,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
               <StoryboardSceneCanvas
                 scene={scene}
                 sceneIdx={idx}
+                category={category}
                 newsPhotoFile={newsPhotoFile}
                 brollFile={brollFile}
                 visualMode={visualMode}

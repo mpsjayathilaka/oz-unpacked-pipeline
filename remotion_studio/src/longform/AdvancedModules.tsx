@@ -15,10 +15,11 @@ import {
 import { SfxTrigger } from "../storyboard/SfxTriggers";
 import {
   findKeywordBeatFrame,
+  NormalizedWord,
   normalizeSceneWordTimings,
   resolveItemBeatFrames,
 } from "../storyboard/wordSync";
-import { SamRig } from "./SamRig";
+import { SamRig, SamSceneTone } from "./SamRig";
 
 export interface AdvancedModuleProps {
   scene: StoryboardScene;
@@ -27,6 +28,7 @@ export interface AdvancedModuleProps {
   topicTitle: string;
   ctaQuestionFallback: string;
   sfxFiles?: SfxFileMap;
+  category?: string;
 }
 
 const STAGE_16X9: React.CSSProperties = {
@@ -121,6 +123,9 @@ const VerticalHeroHeader: React.FC<{
   isSpeaking: boolean;
   palette: ScenePalette;
   samHeight?: number;
+  wordTimings?: NormalizedWord[];
+  category?: string;
+  tone?: SamSceneTone;
 }> = ({
   kicker,
   headline,
@@ -130,6 +135,9 @@ const VerticalHeroHeader: React.FC<{
   isSpeaking,
   palette,
   samHeight = 192,
+  wordTimings,
+  category,
+  tone,
 }) => (
   <div
     style={{
@@ -178,6 +186,9 @@ const VerticalHeroHeader: React.FC<{
         note={samNote}
         flipX
         compactBubble
+        wordTimings={wordTimings}
+        category={category}
+        tone={tone}
       />
     </div>
   </div>
@@ -204,6 +215,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -503,6 +515,8 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
             isSpeaking={isSpeaking}
             palette={palette}
             samHeight={196}
+            wordTimings={words}
+            category={category}
           />
           {physicsVaultCard}
         </div>
@@ -528,7 +542,7 @@ export const PhysicsCoinGate: React.FC<AdvancedModuleProps> = ({
               )}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 18 }}>
-              <SamRig pose={scene.sam_pose || "surprised_jump"} isSpeaking={isSpeaking} palette={palette} height={340} note={osd.sam_note} />
+              <SamRig pose={scene.sam_pose || "surprised_jump"} isSpeaking={isSpeaking} palette={palette} height={340} note={osd.sam_note} wordTimings={words} category={category} />
             </div>
           </div>
           {physicsVaultCard}
@@ -560,6 +574,7 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
@@ -756,14 +771,16 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
         <div style={STAGE_9X16}>
           <VerticalHeroHeader
             kicker={scene.chapter_label || "AUSTRALIA MAP"}
-          headline={osd.headline}
-          subtitle={osd.subtitle}
-          samPose={scene.sam_pose || "pointing_at_graph"}
-          samNote={osd.sam_note}
-          isSpeaking={isSpeaking}
-          palette={palette}
-          samHeight={190}
-        />
+            headline={osd.headline}
+            subtitle={osd.subtitle}
+            samPose={scene.sam_pose || "pointing_at_graph"}
+            samNote={osd.sam_note}
+            isSpeaking={isSpeaking}
+            palette={palette}
+            samHeight={190}
+            wordTimings={words}
+            category={category}
+          />
         {mapViewport}
         {osd.items && osd.items.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(3, osd.items.length)}, 1fr)`, gap: 14, flexShrink: 0 }}>
@@ -846,7 +863,7 @@ export const InteractiveAusMap: React.FC<AdvancedModuleProps> = ({
               )}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", paddingRight: 10 }}>
-              <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={265} note={osd.sam_note} flipX />
+              <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={265} note={osd.sam_note} flipX wordTimings={words} category={category} />
             </div>
           </div>
         </div>
@@ -863,6 +880,7 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -1125,6 +1143,8 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
             isSpeaking={isSpeaking}
             palette={palette}
             samHeight={192}
+            wordTimings={words}
+            category={category}
           />
           {chartCard}
         </div>
@@ -1150,7 +1170,7 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
               )}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: 12 }}>
-              <SamRig pose={scene.sam_pose || "thinking_tilt"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
+              <SamRig pose={scene.sam_pose || "thinking_tilt"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} wordTimings={words} category={category} />
             </div>
           </div>
           {chartCard}
@@ -1168,6 +1188,7 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -1307,6 +1328,8 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
             isSpeaking={isSpeaking}
             palette={palette}
             samHeight={190}
+            wordTimings={words}
+            category={category}
           />
           {barsCard}
         </div>
@@ -1331,7 +1354,7 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
                 </div>
               )}
             </div>
-            <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} />
+            <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={325} note={osd.sam_note} wordTimings={words} category={category} />
           </div>
           {barsCard}
         </div>
@@ -1348,6 +1371,7 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -1514,6 +1538,8 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
             isSpeaking={isSpeaking}
             palette={palette}
             samHeight={186}
+            wordTimings={words}
+            category={category}
           />
           {deckBody}
         </div>
@@ -1532,7 +1558,7 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
               {osd.headline}
             </div>
           </div>
-          <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={215} note={osd.sam_note} flipX />
+          <SamRig pose={scene.sam_pose || "pointing_at_graph"} isSpeaking={isSpeaking} palette={palette} height={215} note={osd.sam_note} flipX wordTimings={words} category={category} />
         </div>
         {deckBody}
       </div>
@@ -1548,6 +1574,7 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -1732,6 +1759,8 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
             isSpeaking={isSpeaking}
             palette={palette}
             samHeight={184}
+            wordTimings={words}
+            category={category}
           />
           {propTheater}
           {boosterList}
@@ -1760,7 +1789,7 @@ export const FloatingPropCollage: React.FC<AdvancedModuleProps> = ({
               <div style={{ marginTop: 24 }}>{boosterList}</div>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <SamRig pose={scene.sam_pose || "celebrating"} isSpeaking={isSpeaking} palette={palette} height={240} note={osd.sam_note} flipX />
+              <SamRig pose={scene.sam_pose || "celebrating"} isSpeaking={isSpeaking} palette={palette} height={240} note={osd.sam_note} flipX wordTimings={words} category={category} />
             </div>
           </div>
         </div>
@@ -1777,6 +1806,7 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
   palette,
   isSpeaking,
   sfxFiles,
+  category,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -1835,6 +1865,8 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
           isSpeaking={isSpeaking}
           palette={palette}
           samHeight={184}
+          wordTimings={words}
+          category={category}
         />
 
         <div
@@ -1943,7 +1975,7 @@ export const SplitTimeline: React.FC<AdvancedModuleProps> = ({
             {osd.headline}
           </div>
         </div>
-        <SamRig pose={scene.sam_pose || "walking_in"} isSpeaking={isSpeaking} palette={palette} height={210} note={osd.sam_note} flipX />
+        <SamRig pose={scene.sam_pose || "walking_in"} isSpeaking={isSpeaking} palette={palette} height={210} note={osd.sam_note} flipX wordTimings={words} category={category} />
       </div>
 
       <div
