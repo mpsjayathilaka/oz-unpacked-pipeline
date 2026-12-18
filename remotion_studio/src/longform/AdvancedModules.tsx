@@ -137,17 +137,334 @@ export const GlassSpecularSweep: React.FC<{
   );
 };
 
-/** Safe vertical 9:16 stage: below top header (146px), clear of right 124px & bottom 612px (captions at 1320px). */
+/** Safe vertical 9:16 stage: below top header (146px), clear of right 124px, StatPopChip dock (1264px), and captions (1340px). */
 const STAGE_9X16: React.CSSProperties = {
   position: "absolute",
   top: 146,
   left: 44,
   right: 124,
-  bottom: 612,
+  bottom: 666,
   display: "flex",
   flexDirection: "column",
   justifyContent: "space-between",
-  gap: 20,
+  gap: 18,
+};
+
+export type StatSentiment = "positive" | "risk" | "highlight";
+
+export interface ParsedStatCallout {
+  prefix: string;
+  target: number;
+  decimals: number;
+  suffix: string;
+  rawText: string;
+  label: string;
+  sentiment: StatSentiment;
+  accentHex: string;
+  accentFg: string;
+}
+
+const STAT_TOKEN_REGEX =
+  /([+\-]?\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:[KMBkmb]|pts?|points?|days?|yrs?|years?))?|[+\-]?\d[\d,]*(?:\.\d+)?\s?(?:%|[KMBkmb]\b|pts?\b|points?\b|days?\b|yrs?\b|years?\b))/;
+
+function normalizeStatUnit(rawSuffix: string): string {
+  const s = String(rawSuffix || "").trim();
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low === "%") return "%";
+  if (low === "k") return "K";
+  if (low === "m") return "M";
+  if (low === "b") return "B";
+  if (low === "pt" || low === "pts" || low === "point" || low === "points") return " pts";
+  if (low === "day" || low === "days") return " days";
+  if (low === "yr" || low === "yrs" || low === "year" || low === "years") return " yrs";
+  return s.startsWith("%") ? s : ` ${s}`;
+}
+
+function parseFormattedStatToken(
+  raw: string
+): { prefix: string; target: number; decimals: number; suffix: string; rawText: string } | null {
+  const match = String(raw || "").match(STAT_TOKEN_REGEX);
+  if (!match) return null;
+  const token = match[1].trim();
+  const parts = token.match(/^([+\-]?\s?\$?)\s?(\d[\d,]*(?:\.\d+)?)(.*)$/);
+  if (!parts) return null;
+
+  const prefix = parts[1].replace(/\s+/g, "");
+  const numClean = parts[2].replace(/,/g, "");
+  const target = Number(numClean);
+  if (!Number.isFinite(target)) return null;
+
+  const suffix = normalizeStatUnit(parts[3] || "");
+  // Skip bare 4-digit calendar years (e.g. 2025, 2026) when there is no $ or unit suffix
+  if (!prefix && !suffix && target >= 1900 && target <= 2100 && Number.isInteger(target)) {
+    return null;
+  }
+  const decimals = numClean.includes(".") ? Math.min(2, numClean.split(".")[1].length) : 0;
+  return { prefix, target, decimals, suffix, rawText: token };
+}
+
+function classifyStatSentiment(
+  contextText: string,
+  prefix: string,
+  sceneAccent?: string
+): { sentiment: StatSentiment; accentHex: string; accentFg: string } {
+  const txt = String(contextText || "").toLowerCase();
+  const isRisk =
+    prefix.startsWith("-") ||
+    /\b(fine|fines|penalty|penalties|drop|drops|dropping|fall|falls|cut|cuts|loss|losses|risk|scam|ban|spike|surge|cost|bill|debt|shock|crash|warning|trap|cutoff|suspend|alert|down|slash)\b/.test(
+      txt
+    );
+  const isPositive =
+    prefix.startsWith("+") ||
+    /\b(save|saving|savings|gain|gains|boost|boosts|bonus|grant|granted|free|grow|growth|extra|higher|win|relief|refund|credit|invite|invites|peak|peaks|up|rise)\b/.test(
+      txt
+    );
+
+  if (isRisk && !isPositive) {
+    return { sentiment: "risk", accentHex: STYLE_GUIDE.coral, accentFg: "#FFFFFF" };
+  }
+  if (isPositive) {
+    return { sentiment: "positive", accentHex: STYLE_GUIDE.mint, accentFg: "#FFFFFF" };
+  }
+  if (sceneAccent === "coral") {
+    return { sentiment: "risk", accentHex: STYLE_GUIDE.coral, accentFg: "#FFFFFF" };
+  }
+  if (sceneAccent === "mint") {
+    return { sentiment: "positive", accentHex: STYLE_GUIDE.mint, accentFg: "#FFFFFF" };
+  }
+  return { sentiment: "highlight", accentHex: STYLE_GUIDE.amber, accentFg: STYLE_GUIDE.navy };
+}
+
+/**
+ * Auto-detect up to 1 prominent numeric callout from a scene's `on_screen_data`
+ * (primary_stat -> highlighted item -> first numeric item -> secondary_stat -> headline/subtitle)
+ * and map its color strictly to the Oz Unpacked brand palette (#10B981 / #F43F5E / #F59E0B).
+ */
+export function extractSceneStatCallout(
+  scene: StoryboardScene | undefined
+): ParsedStatCallout | null {
+  if (!scene || scene.visual_module === "StampOutro") return null;
+  const osd = scene.on_screen_data;
+  if (!osd) return null;
+
+  const candidates: Array<{ raw: string; label: string }> = [];
+  if (osd.primary_stat) {
+    candidates.push({
+      raw: osd.primary_stat,
+      label: scene.chapter_label || "KEY STAT",
+    });
+  }
+  for (const it of osd.items || []) {
+    if (it.highlight && it.value) {
+      candidates.push({ raw: it.value, label: it.label || "HIGHLIGHT" });
+    }
+  }
+  for (const it of osd.items || []) {
+    if (!it.highlight && it.value) {
+      candidates.push({ raw: it.value, label: it.label || "KEY FIGURE" });
+    }
+  }
+  if (osd.secondary_stat) {
+    candidates.push({
+      raw: osd.secondary_stat,
+      label: scene.chapter_label || "THRESHOLD",
+    });
+  }
+  if (osd.headline) {
+    candidates.push({ raw: osd.headline, label: scene.chapter_label || "KEY NUMBER" });
+  }
+  if (osd.subtitle) {
+    candidates.push({ raw: osd.subtitle, label: scene.chapter_label || "KEY FIGURE" });
+  }
+
+  for (const cand of candidates) {
+    const parsed = parseFormattedStatToken(cand.raw);
+    if (!parsed) continue;
+    const context = `${cand.label} ${osd.headline || ""} ${osd.subtitle || ""}`;
+    const tone = classifyStatSentiment(context, parsed.prefix, scene.accent_color);
+    const cleanLabel = String(cand.label || "KEY STAT")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 22)
+      .toUpperCase();
+    return {
+      ...parsed,
+      label: cleanLabel || "KEY STAT",
+      ...tone,
+    };
+  }
+  return null;
+}
+
+export interface StatPopChipProps {
+  callout: ParsedStatCallout;
+  isLight: boolean;
+  triggerFrame?: number;
+}
+
+/**
+ * Reusable Animated Stat Pop Chip:
+ * - Animates numeric value smoothly from 0 -> target (supporting $, %, K, M, pts, days)
+ * - Snappy elastic spring overshoot entrance + subtle radial glow pulse
+ * - Strictly aligned to Oz Unpacked brand colors (#10B981, #F43F5E, #F59E0B)
+ */
+export const StatPopChip: React.FC<StatPopChipProps> = ({
+  callout,
+  isLight,
+  triggerFrame = 10,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const localF = Math.max(0, frame - triggerFrame);
+  const popSpring = spring({
+    frame: localF,
+    fps,
+    config: { damping: 9.5, stiffness: 215, mass: 0.65 },
+  });
+  const countProgress = Math.max(
+    0,
+    Math.min(
+      1,
+      spring({
+        frame: Math.max(0, localF - 2),
+        fps,
+        config: { damping: 16, stiffness: 90, mass: 0.9 },
+      })
+    )
+  );
+
+  const currentVal = callout.target * countProgress;
+  const formattedNumber = `${callout.prefix}${currentVal.toLocaleString("en-AU", {
+    minimumFractionDigits: callout.decimals,
+    maximumFractionDigits: callout.decimals,
+  })}${callout.suffix}`;
+
+  const glowPulse = 0.24 + 0.22 * (0.5 + 0.5 * Math.sin(frame / 7));
+  const scale = 0.72 + popSpring * 0.28;
+  const translateY = (1 - Math.min(1.15, popSpring)) * 22;
+  const opacity = Math.min(1, Math.max(0, popSpring * 1.4));
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        transform: `translateY(${translateY.toFixed(1)}px) scale(${scale.toFixed(4)})`,
+        opacity,
+      }}
+    >
+      {/* Subtle Radial Glow Pulse Behind Chip */}
+      <div
+        style={{
+          position: "absolute",
+          inset: -14,
+          borderRadius: 999,
+          background: `radial-gradient(ellipse at 50% 50%, ${callout.accentHex} 0%, transparent 72%)`,
+          opacity: glowPulse,
+          pointerEvents: "none",
+        }}
+      />
+
+      {/* Crisp Glassmorphic Stat Chip Pill */}
+      <div
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 14,
+          padding: "10px 22px 10px 14px",
+          borderRadius: 999,
+          background: isLight
+            ? "linear-gradient(150deg, rgba(255,255,255,0.97) 0%, rgba(248,250,252,0.92) 100%)"
+            : "linear-gradient(150deg, rgba(15,23,42,0.95) 0%, rgba(7,13,27,0.92) 100%)",
+          border: `2.5px solid ${callout.accentHex}`,
+          boxShadow: isLight
+            ? "0 14px 32px rgba(15, 23, 42, 0.14), inset 0 1.5px 0 rgba(255,255,255,0.95)"
+            : "0 16px 36px rgba(2, 6, 23, 0.58), inset 0 1.5px 0 rgba(248,250,252,0.18)",
+        }}
+      >
+        {/* Sentiment Micro-Badge Icon */}
+        <div
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: "50%",
+            background: callout.accentHex,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+            boxShadow: `0 0 14px ${callout.accentHex}`,
+          }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            {callout.sentiment === "positive" ? (
+              <path
+                d="M7 17L17 7M17 7H9M17 7V15"
+                stroke={callout.accentFg}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : callout.sentiment === "risk" ? (
+              <path
+                d="M7 7L17 17M17 17H9M17 17V9"
+                stroke={callout.accentFg}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : (
+              <path
+                d="M12 3L14.8 9.2L21 12L14.8 14.8L12 21L9.2 14.8L3 12L9.2 9.2L12 3Z"
+                fill={callout.accentFg}
+              />
+            )}
+          </svg>
+        </div>
+
+        {/* Rolling Animated Metric Value */}
+        <span
+          style={{
+            fontFamily: STYLE_GUIDE.fontHeading,
+            fontWeight: 800,
+            fontSize: 30,
+            lineHeight: 1.0,
+            letterSpacing: "-0.01em",
+            color: callout.accentHex,
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {formattedNumber}
+        </span>
+
+        {/* Divider + Concise Context Label */}
+        <div
+          style={{
+            width: 1.5,
+            height: 22,
+            background: isLight ? "rgba(15,23,42,0.16)" : "rgba(248,250,252,0.20)",
+          }}
+        />
+        <span
+          style={{
+            fontFamily: STYLE_GUIDE.fontHeading,
+            fontWeight: 800,
+            fontSize: 16,
+            letterSpacing: "0.08em",
+            color: isLight ? STYLE_GUIDE.navy : "#E2E8F0",
+            textTransform: "uppercase",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {callout.label}
+        </span>
+      </div>
+    </div>
+  );
 };
 
 function parseNum(raw: string): {

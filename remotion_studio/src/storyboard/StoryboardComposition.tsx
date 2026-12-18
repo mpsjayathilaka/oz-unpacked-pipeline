@@ -12,11 +12,13 @@ import { linearTiming, TransitionSeries } from "@remotion/transitions";
 import {
   AnimatedBarRace,
   CardFanDeck,
+  extractSceneStatCallout,
   FloatingPropCollage,
   InteractiveAusMap,
   LiveLineChart,
   PhysicsCoinGate,
   SplitTimeline,
+  StatPopChip,
 } from "../longform/AdvancedModules";
 import { CameraStage } from "../longform/CameraStage";
 import { resolveTransitionPresentation } from "../longform/CustomTransitions";
@@ -33,6 +35,7 @@ import {
 import { SceneTransitionSfxLayer } from "./SfxTriggers";
 import {
   buildIndexedCaptionChunks,
+  findKeywordBeatFrame,
   getActiveWordIndex,
   isSpeechActiveAtMs,
   normalizeSceneWordTimings,
@@ -102,8 +105,8 @@ const SceneLowerThirdCaptions: React.FC<{
         position: "absolute",
         left: 44,
         right: 124, // Safe of Reels/Shorts right-side icon stack
-        top: 1320, // Safe lower-third zone well above Reels/Shorts bottom UI
-        height: 165,
+        top: 1340, // Safe lower-third zone directly below StatPopChip dock & 422px above bottom edge
+        height: 158,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -298,6 +301,22 @@ const StoryboardSceneCanvas: React.FC<{
       ? "pan_across"
       : defaultCamMoves[sceneIdx % defaultCamMoves.length]);
 
+  // Auto-detect up to 1 prominent floating numeric StatPopChip per beat (skip if MediaKenBurns already shows LIVE METRIC)
+  const detectedStat = useMemo(() => {
+    if (isPhotoScene && scene.on_screen_data?.primary_stat) return null;
+    return extractSceneStatCallout(scene);
+  }, [scene, isPhotoScene]);
+
+  const statTriggerFrame = useMemo(() => {
+    if (!detectedStat) return 10;
+    return findKeywordBeatFrame(
+      sceneWords,
+      [detectedStat.rawText, detectedStat.label],
+      10,
+      { minFrame: 6, maxFrame: 48 }
+    );
+  }, [detectedStat, sceneWords]);
+
   return (
     <AbsoluteFill style={{ backgroundColor: palette.bg, overflow: "hidden" }}>
       {/* Scene Audio Track */}
@@ -321,6 +340,30 @@ const StoryboardSceneCanvas: React.FC<{
         >
           {content}
         </CameraStage>
+      )}
+
+      {/* Auto-Detected Floating StatPopChip (max 1 per beat, safely above subtitles & 900px clear of SamRig) */}
+      {detectedStat && (
+        <div
+          style={{
+            position: "absolute",
+            left: 44,
+            right: 124,
+            top: 1264,
+            height: 66,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 44,
+            pointerEvents: "none",
+          }}
+        >
+          <StatPopChip
+            callout={detectedStat}
+            isLight={isPhotoScene ? false : palette.isLight}
+            triggerFrame={statTriggerFrame}
+          />
+        </div>
       )}
 
       {/* Bold Word-by-Word Highlighted Lower-Third Subtitles inside Safe Zone */}
