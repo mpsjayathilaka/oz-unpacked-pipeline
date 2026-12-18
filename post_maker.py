@@ -25,6 +25,10 @@ from google.genai import types
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
+from media_fallback import (
+    VISUAL_MODE_EDITORIAL,
+    resolve_post_visual,
+)
 from news_fetcher import (
     BROWSER_HEADERS,
     apply_smart_hashtags_to_caption,
@@ -175,6 +179,20 @@ class EditorialPostPayload(BaseModel):
         description=(
             "2 to 3 specific topic hashtags (e.g. ['#RBACashRate', '#MortgageRates'] or "
             "['#SkilledVisa', '#WorkRights']). NEVER include publisher names like #ABCNews or #SBSNews."
+        ),
+    )
+    visual_keywords: List[str] = Field(
+        default_factory=list,
+        description=(
+            "2 to 3 short, concrete English visual photo search phrases (e.g. ['sydney skyline', "
+            "'mortgage calculator', 'australian currency']) for stock visual fallback if no article photo exists."
+        ),
+    )
+    takeaway_pills: List[str] = Field(
+        default_factory=list,
+        description=(
+            "2 concise, high-impact takeaway or stat callouts (max 10 words each, optionally formatted "
+            "as 'Label: short insight') shown on the card if rendered in full-card Typographic Infographic mode."
         ),
     )
 
@@ -367,6 +385,12 @@ def _normalize_post_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Di
     )
     data["hashtags"] = smart_tags
     data["fb_post_caption"] = apply_smart_hashtags_to_caption(raw_caption, smart_tags)
+    data["visual_keywords"] = [
+        strip_source_and_credit_links(str(k)).strip()
+        for k in (data.get("visual_keywords") or [])
+        if str(k).strip()
+    ][:3]
+    data["takeaway_pills"] = _extract_takeaway_pills(data, article)
 
     return data
 
@@ -428,6 +452,10 @@ STRICT GUIDELINES:
 8. `topic_hashtags`: Provide 2 to 3 specific topic hashtags tied to this story (e.g.
    `["#RBACashRate", "#MortgageRates"]` or `["#SkilledVisa", "#MigrationRules"]`).
    NEVER include publisher/source names like `#ABCNews` or `#SBSNews`.
+9. `visual_keywords`: Provide 2 to 3 short, concrete English visual search phrases (2-3 words each)
+   describing photography for this story (used only as a stock fallback if no article photo is present).
+10. `takeaway_pills`: Provide 2 concise takeaway or stat callouts (max 10 words each, e.g.
+    `"Offset Account: Daily interest reduction with instant cash access"`).
 """.strip()
 
     interaction = None
@@ -795,34 +823,514 @@ def _fit_editorial_typography(
     return h_font, h_lines, h_lh, d_font, d_lines, d_lh
 
 
+def _extract_takeaway_pills(payload: Dict[str, Any], article: Optional[Dict[str, Any]] = None) -> List[str]:
+    """
+    Build 2 concise, high-impact takeaway/stat pill strings (max 11 words each)
+    for the full-card Typographic Infographic layout when no reference/stock photo is used.
+    """
+    pills: List[str] = []
+
+    def _push(raw_text: str) -> None:
+        cleaned = strip_source_and_credit_links(str(raw_text or "")).strip()
+        cleaned = re.sub(r"^[•\-\*\u2022]+\s*", "", cleaned).strip()
+        cleaned = _clamp_words(cleaned, 15)
+        if len(cleaned) >= 6 and cleaned.lower() not in {p.lower() for p in pills}:
+            pills.append(cleaned)
+
+    # 1. Explicit takeaway_pills / key_points on payload
+    for item in (payload.get("takeaway_pills") or payload.get("key_points") or []):
+        _push(str(item))
+        if len(pills) >= 2:
+            return pills[:2]
+
+    # 2. Extract bullet points (`• ...` or `- ...`) from fb_post_caption
+    caption = str(payload.get("fb_post_caption") or "")
+    for line in caption.splitlines():
+        s = line.strip()
+        if s.startswith(("•", "- ", "* ", "\u2022")):
+            _push(s)
+            if len(pills) >= 2:
+                return pills[:2]
+
+    # 3. Clean fallback split from caption sentences or deck
+    category = str(payload.get("category") or "AUSTRALIA").upper()
+    cat_defaults = {
+        "FINANCE": [
+            "Compare Interest Impact: Check how daily balance offsets reduce loan cost",
+            "Watch Access & Fees: Weigh redraw restrictions against annual package fees",
+        ],
+        "VISA_LAW": [
+            "Check Eligibility Early: Review exact Australian criteria before lodging",
+            "Know Your Obligations: Keep visa conditions and key dates on track",
+        ],
+        "BREAKING": [
+            "Developing Story: Verified updates confirmed across Australian authorities",
+            "What It Means: Full breakdown and key facts unpacked in the caption",
+        ],
+        "WEATHER": [
+            "Active Conditions: Monitor official local alerts and travel impacts",
+            "Stay Prepared: Review safety guidance and regional updates below",
+        ],
+        "AUSTRALIA": [
+            "Key Impact: How this development affects everyday Australians right now",
+            "What Happens Next: Full timeline and context unpacked in the caption",
+        ],
+    }
+    for fb in cat_defaults.get(category, cat_defaults["AUSTRALIA"]):
+        if len(pills) >= 2:
+            break
+        _push(fb)
+
+    return pills[:2]
+
+
+def _create_editorial_typographic_backdrop(
+    width: int,
+    height: int,
+    accent_rgb: Tuple[int, int, int],
+    highlight_rgb: Tuple[int, int, int],
+) -> Image.Image:
+    """
+    Create a rich full-card 1080x1350 category-themed editorial canvas with
+    deep obsidian-navy vertical gradient, soft category ambient radial glows,
+    and an ultra-subtle architectural grid (zero blank top box!).
+    """
+    top_tint = (
+        min(255, int(BG_NAVY[0] * 0.85 + accent_rgb[0] * 0.15)),
+        min(255, int(BG_NAVY[1] * 0.85 + accent_rgb[1] * 0.15)),
+        min(255, int(BG_NAVY[2] * 0.85 + accent_rgb[2] * 0.15)),
+    )
+    bot_deep = (8, 13, 26)  # #080D1A
+
+    canvas = Image.new("RGBA", (width, height), BG_NAVY + (255,))
+    grad = Image.new("RGBA", (1, height))
+    g_px = grad.load()
+    for y in range(height):
+        t = y / max(1, height - 1)
+        r = int(top_tint[0] * (1 - t) + bot_deep[0] * t)
+        g = int(top_tint[1] * (1 - t) + bot_deep[1] * t)
+        b = int(top_tint[2] * (1 - t) + bot_deep[2] * t)
+        g_px[0, y] = (r, g, b, 255)
+    canvas.paste(grad.resize((width, height)), (0, 0))
+
+    # Category-synced ambient radial glows across full card
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([(440, -140), (1260, 680)], fill=accent_rgb + (78,))
+    gd.ellipse([(-220, 660), (540, 1420)], fill=highlight_rgb + (52,))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=140))
+    canvas = Image.alpha_composite(canvas, glow)
+
+    # Fine editorial architectural grid across entire canvas
+    grid = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gr = ImageDraw.Draw(grid)
+    step = 68
+    for x in range(0, width, step):
+        gr.line([(x, 0), (x, height)], fill=(148, 163, 184, 18), width=1)
+    for y in range(0, height, step):
+        gr.line([(0, y), (width, y)], fill=(148, 163, 184, 18), width=1)
+    canvas = Image.alpha_composite(canvas, grid)
+
+    # Bold 8px vertical accent rail along the far left edge for editorial authority
+    rail = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rail)
+    rd.rectangle([(0, 0), (10, height)], fill=accent_rgb + (235,))
+    canvas = Image.alpha_composite(canvas, rail)
+
+    return canvas
+
+
+def _render_typographic_infographic_card(
+    payload: Dict[str, Any],
+    article: Dict[str, Any],
+    category: str,
+    style: Dict[str, Any],
+    output_path: str,
+) -> Path:
+    """
+    Full-card 1080x1350 Typographic Infographic layout used whenever
+    `visual_mode == "editorial_typographic"` (no article image and no matching stock photo).
+    Vertically centers the bold hook_headline, explanatory subtitle, and 2 concise
+    takeaway/stat pills on a rich category-themed canvas with zero blank top box.
+    """
+    accent_rgb = style["accent"]
+    highlight_rgb = style["highlight"]
+    canvas = _create_editorial_typographic_backdrop(
+        CARD_WIDTH, CARD_HEIGHT, accent_rgb, highlight_rgb
+    )
+    draw = ImageDraw.Draw(canvas)
+
+    # --- TOP BAR (y = 50, pill_h = 58) ---
+    top_y = 50
+    pill_h = 58
+
+    brand_font = _load_font(25, bold=True)
+    brand_label = "OZ UNPACKED"
+    b_bbox = draw.textbbox((0, 0), brand_label, font=brand_font)
+    b_text_w = b_bbox[2] - b_bbox[0]
+    b_text_h = b_bbox[3] - b_bbox[1]
+    brand_w = 26 + 16 + 14 + b_text_w + 26
+
+    draw.rounded_rectangle(
+        [(MARGIN_X, top_y), (MARGIN_X + brand_w, top_y + pill_h)],
+        radius=pill_h // 2,
+        fill=(15, 23, 42, 232),
+        outline=accent_rgb + (235,),
+        width=2,
+    )
+    dot_r = 7
+    dot_cx = MARGIN_X + 26 + dot_r
+    dot_cy = top_y + pill_h // 2
+    draw.ellipse(
+        [(dot_cx - dot_r, dot_cy - dot_r), (dot_cx + dot_r, dot_cy + dot_r)],
+        fill=accent_rgb + (255,),
+    )
+    draw.text(
+        (dot_cx + dot_r + 14, top_y + (pill_h - b_text_h) // 2 - b_bbox[1]),
+        brand_label,
+        font=brand_font,
+        fill=TEXT_WHITE + (255,),
+    )
+
+    # Right Category / Series Badge
+    series_name = str(payload.get("series_name") or "").strip()
+    cat_label = series_name.upper() if series_name else style["label"]
+    cat_font = _load_font(22 if len(cat_label) > 14 else 24, bold=True)
+    c_bbox = draw.textbbox((0, 0), cat_label, font=cat_font)
+    c_text_w = c_bbox[2] - c_bbox[0]
+    c_text_h = c_bbox[3] - c_bbox[1]
+    cat_w = c_text_w + 46
+    cat_x0 = CARD_WIDTH - MARGIN_X - cat_w
+
+    draw.rounded_rectangle(
+        [(cat_x0, top_y), (CARD_WIDTH - MARGIN_X, top_y + pill_h)],
+        radius=pill_h // 2,
+        fill=style["badge_bg"] + (250,),
+        outline=style["badge_border"] + (240,),
+        width=2,
+    )
+    draw.text(
+        (cat_x0 + 23, top_y + (pill_h - c_text_h) // 2 - c_bbox[1]),
+        cat_label,
+        font=cat_font,
+        fill=style["badge_fg"] + (255,),
+    )
+
+    # --- VERTICALLY CENTERED FULL-CARD TYPOGRAPHIC ZONE (y = 148 .. 1196) ---
+    zone_top = 152
+    divider_y = 1226
+    zone_bottom = divider_y - 34
+    zone_avail_h = zone_bottom - zone_top
+
+    headline = str(payload.get("hook_headline") or payload.get("headline") or "").strip()
+    highlight_phrase = str(payload.get("highlight_phrase") or "").strip()
+    deck = str(payload.get("deck") or "").strip()
+    takeaways = _extract_takeaway_pills(payload, article)[:2]
+
+    headline_words = headline.split()
+    hl_start, hl_end = _find_highlight_span(headline_words, highlight_phrase)
+
+    # Auto-fit bold hero typography (larger than photo card since full canvas is dedicated!)
+    kicker_h = 46
+    bar_h = 9
+    kicker_to_bar_gap = 20
+    bar_to_hl_gap = 28
+    hl_to_deck_gap = 30
+    deck_to_pills_gap = 46
+    pill_gap = 22
+
+    # Measure takeaway pills cleanly first
+    pill_title_font = _load_font(28, bold=True)
+    pill_body_font = _load_font(27, bold=False)
+    pill_text_max_w = CONTENT_WIDTH - (28 + 64 + 24 + 28)  # padding + badge circle + gap + right pad
+
+    measured_pills: List[Dict[str, Any]] = []
+    for idx_p, raw_pill in enumerate(takeaways):
+        if ":" in raw_pill and len(raw_pill.split(":", 1)[0].split()) <= 4:
+            p_head, p_body = [part.strip() for part in raw_pill.split(":", 1)]
+        else:
+            p_head, p_body = "", raw_pill
+
+        body_lines = _wrap_plain_lines(draw, p_body, pill_body_font, pill_text_max_w)[:2]
+        line_h = int(27 * 1.30)
+        head_h = 36 if p_head else 0
+        inner_h = head_h + (len(body_lines) * line_h) + (6 if (p_head and body_lines) else 0)
+        card_h = max(108, inner_h + 44)
+        measured_pills.append(
+            {
+                "num": f"0{idx_p + 1}",
+                "head": p_head,
+                "lines": body_lines,
+                "line_h": line_h,
+                "head_h": head_h,
+                "card_h": card_h,
+            }
+        )
+
+    pills_total_h = sum(p["card_h"] for p in measured_pills) + (
+        pill_gap * max(0, len(measured_pills) - 1)
+    )
+
+    chosen_h_font = _load_font(62, bold=True)
+    chosen_h_lines = _wrap_words_indexed(draw, headline_words, chosen_h_font, CONTENT_WIDTH)[:4]
+    chosen_h_lh = int(62 * 1.12)
+    chosen_d_font = _load_font(32, bold=False)
+    chosen_d_lines = _wrap_plain_lines(draw, deck, chosen_d_font, CONTENT_WIDTH)[:3]
+    chosen_d_lh = int(32 * 1.36)
+
+    fixed_h = (
+        kicker_h
+        + kicker_to_bar_gap
+        + bar_h
+        + bar_to_hl_gap
+        + hl_to_deck_gap
+        + deck_to_pills_gap
+        + pills_total_h
+    )
+    for h_size in range(92, 54, -2):
+        hf = _load_font(h_size, bold=True)
+        hl = _wrap_words_indexed(draw, headline_words, hf, CONTENT_WIDTH)
+        if len(hl) > 3:
+            continue
+        hl_lh = int(h_size * 1.10)
+        hl_h = len(hl) * hl_lh
+        matched = False
+        for d_size in (36, 34, 32, 30, 28):
+            df = _load_font(d_size, bold=False)
+            dl = _wrap_plain_lines(draw, deck, df, CONTENT_WIDTH)
+            if len(dl) > 3:
+                continue
+            dl_lh = int(d_size * 1.35)
+            dl_h = len(dl) * dl_lh
+            if fixed_h + hl_h + dl_h <= zone_avail_h:
+                chosen_h_font, chosen_h_lines, chosen_h_lh = hf, hl, hl_lh
+                chosen_d_font, chosen_d_lines, chosen_d_lh = df, dl, dl_lh
+                matched = True
+                break
+        if matched:
+            break
+
+    total_content_h = (
+        fixed_h
+        + (len(chosen_h_lines) * chosen_h_lh)
+        + (len(chosen_d_lines) * chosen_d_lh)
+    )
+    y_cursor = zone_top + max(0, (zone_avail_h - total_content_h) // 2)
+
+    # 1. Eyebrow Kicker Pill ("FINANCE  •  KEY BREAKDOWN") — solid dark frosted fill so gold/accent text stays razor-sharp
+    kicker_text = f"{style['label']}  •  KEY BREAKDOWN"
+    k_font = _load_font(21, bold=True)
+    k_bbox = draw.textbbox((0, 0), kicker_text, font=k_font)
+    k_w = (k_bbox[2] - k_bbox[0]) + 42
+    k_h = k_bbox[3] - k_bbox[1]
+    draw.rounded_rectangle(
+        [(MARGIN_X, y_cursor), (MARGIN_X + k_w, y_cursor + kicker_h)],
+        radius=kicker_h // 2,
+        fill=(18, 28, 48, 255),
+        outline=accent_rgb + (235,),
+        width=2,
+    )
+    draw.text(
+        (MARGIN_X + 21, y_cursor + (kicker_h - k_h) // 2 - k_bbox[1]),
+        kicker_text,
+        font=k_font,
+        fill=highlight_rgb + (255,),
+    )
+    y_cursor += kicker_h + kicker_to_bar_gap
+
+    # 2. Bold Category Accent Bar
+    draw.rounded_rectangle(
+        [(MARGIN_X, y_cursor), (MARGIN_X + 144, y_cursor + bar_h)],
+        radius=5,
+        fill=accent_rgb + (255,),
+    )
+    y_cursor += bar_h + bar_to_hl_gap
+
+    # 3. Bold Hook Headline with Highlight Phrase Accented
+    space_w = draw.textlength(" ", font=chosen_h_font)
+    for line in chosen_h_lines:
+        x_cursor = float(MARGIN_X)
+        for pos, (word_idx, word_str) in enumerate(line):
+            is_hl = hl_start <= word_idx < hl_end
+            fill_col = highlight_rgb + (255,) if is_hl else TEXT_WHITE + (255,)
+            draw.text((x_cursor, y_cursor), word_str, font=chosen_h_font, fill=fill_col)
+            x_cursor += draw.textlength(word_str, font=chosen_h_font)
+            if pos < len(line) - 1:
+                x_cursor += space_w
+        y_cursor += chosen_h_lh
+
+    y_cursor += hl_to_deck_gap
+
+    # 4. Crisp Explanatory Subtitle (Deck)
+    for d_line in chosen_d_lines:
+        draw.text((MARGIN_X, y_cursor), d_line, font=chosen_d_font, fill=TEXT_DECK + (255,))
+        y_cursor += chosen_d_lh
+
+    y_cursor += deck_to_pills_gap
+
+    # 5. Two Concise Takeaway / Stat Pills (Elevated Solid Dark Editorial Cards)
+    badge_font = _load_font(26, bold=True)
+    for pill in measured_pills:
+        ch = pill["card_h"]
+        # Card surface + subtle left accent bar (alpha=255 so convert("RGB") preserves deep slate cleanly)
+        draw.rounded_rectangle(
+            [(MARGIN_X, y_cursor), (CARD_WIDTH - MARGIN_X, y_cursor + ch)],
+            radius=24,
+            fill=(18, 29, 50, 255),
+            outline=accent_rgb + (210,),
+            width=2,
+        )
+        draw.rounded_rectangle(
+            [(MARGIN_X, y_cursor + 18), (MARGIN_X + 7, y_cursor + ch - 18)],
+            radius=4,
+            fill=accent_rgb + (255,),
+        )
+
+        # Numbered circle badge (01 / 02)
+        b_size = 62
+        bx0 = MARGIN_X + 28
+        by0 = y_cursor + (ch - b_size) // 2
+        draw.ellipse(
+            [(bx0, by0), (bx0 + b_size, by0 + b_size)],
+            fill=accent_rgb + (255,),
+        )
+        nb = draw.textbbox((0, 0), pill["num"], font=badge_font)
+        nw = nb[2] - nb[0]
+        nh = nb[3] - nb[1]
+        draw.text(
+            (bx0 + (b_size - nw) // 2 - nb[0], by0 + (b_size - nh) // 2 - nb[1]),
+            pill["num"],
+            font=badge_font,
+            fill=style["badge_fg"] + (255,),
+        )
+
+        # Pill text block vertically centered inside card
+        tx = bx0 + b_size + 24
+        text_total_h = (
+            pill["head_h"]
+            + (len(pill["lines"]) * pill["line_h"])
+            + (4 if (pill["head"] and pill["lines"]) else 0)
+        )
+        ty = y_cursor + (ch - text_total_h) // 2
+
+        if pill["head"]:
+            draw.text(
+                (tx, ty),
+                pill["head"],
+                font=pill_title_font,
+                fill=highlight_rgb + (255,),
+            )
+            ty += pill["head_h"] + 4
+        for ln in pill["lines"]:
+            draw.text(
+                (tx, ty),
+                ln,
+                font=pill_body_font,
+                fill=TEXT_WHITE + (255,),
+            )
+            ty += pill["line_h"]
+
+        y_cursor += ch + pill_gap
+
+    # --- FOOTER RULE & BRAND ROW (clean, zero source/credit links) ---
+    draw.rectangle(
+        [(MARGIN_X, divider_y), (CARD_WIDTH - MARGIN_X, divider_y + 2)],
+        fill=DIVIDER_SLATE + (255,),
+    )
+    date_str = str(article.get("date_str") or "")
+    cta_font = _load_font(25, bold=True)
+    meta_font = _load_font(23, bold=True)
+
+    draw.text(
+        (MARGIN_X, divider_y + 34),
+        "Full details in caption ↓",
+        font=cta_font,
+        fill=highlight_rgb + (255,),
+    )
+    right_primary = f"OZ UNPACKED  •  {date_str}" if date_str else "OZ UNPACKED"
+    rp_bbox = draw.textbbox((0, 0), right_primary, font=meta_font)
+    rp_w = rp_bbox[2] - rp_bbox[0]
+    draw.text(
+        (CARD_WIDTH - MARGIN_X - rp_w, divider_y + 35),
+        right_primary,
+        font=meta_font,
+        fill=TEXT_MUTED + (255,),
+    )
+
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(out_file, format="PNG", optimize=True)
+    logger.info(
+        "Rendered full-card Typographic Infographic card to %s (%d KB, category=%s, visual_mode=%s).",
+        out_file,
+        out_file.stat().st_size // 1024,
+        category,
+        VISUAL_MODE_EDITORIAL,
+    )
+    return out_file
+
+
 def render_editorial_card(
     payload: Dict[str, Any],
     article: Dict[str, Any],
     output_path: str = POST_OUTPUT_FILE,
+    visual_mode_override: Optional[str] = None,
 ) -> Tuple[Path, bool]:
     """
-    Render the 1080x1350 (4:5 portrait) Oz Unpacked editorial news photo card
-    to output_path. Returns (Path, photo_used).
+    Render the 1080x1350 (4:5 portrait) Oz Unpacked editorial card to `output_path`
+    using the unified 3-step Smart Visual Fallback Chain:
+      1. Reference Image (`article["image_url"]`)
+      2. Stock HD Photo Fallback (Pixabay / Pexels with strict tag verification)
+      3. Full-Card Typographic Infographic Mode (`visual_mode = "editorial_typographic"`)
+    Returns `(Path, photo_used)` and records `payload["visual_mode"]`.
     """
-    canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_NAVY + (255,))
-
-    image_url = str(article.get("image_url") or "").strip()
-    photo_img = _download_article_photo(image_url) if image_url else None
-    photo_used = photo_img is not None
-
-    if photo_img is not None:
-        top_zone = _apply_photo_scrims(photo_img)
-    else:
-        top_zone = _create_fallback_top_banner(CARD_WIDTH, PHOTO_HEIGHT)
-
-    canvas.paste(top_zone, (0, 0), top_zone)
-    draw = ImageDraw.Draw(canvas)
-
     category = normalize_post_category(
         payload.get("category") or payload.get("category_tag"),
         fallback_text=str(payload.get("hook_headline") or payload.get("headline") or ""),
     )
     style = CATEGORY_STYLES[category]
+
+    image_url = str(article.get("image_url") or "").strip()
+    if visual_mode_override == VISUAL_MODE_EDITORIAL:
+        visual = {
+            "visual_mode": VISUAL_MODE_EDITORIAL,
+            "image": None,
+            "provider": "override",
+            "matched_keyword": "",
+        }
+    else:
+        visual = resolve_post_visual(
+            image_url=image_url,
+            keywords=payload.get("visual_keywords") or [],
+            title=str(payload.get("hook_headline") or article.get("title") or ""),
+            deck=str(payload.get("deck") or article.get("summary") or ""),
+            category=category,
+        )
+
+    visual_mode = str(visual["visual_mode"])
+    payload["visual_mode"] = visual_mode
+    payload["visual_provider"] = str(visual.get("provider") or "none")
+
+    photo_img: Optional[Image.Image] = visual.get("image")
+    photo_used = photo_img is not None
+
+    # Step 3: Switch seamlessly to the full-card Typographic Infographic layout (NO blank top grid box!)
+    if not photo_used or visual_mode == VISUAL_MODE_EDITORIAL:
+        payload["visual_mode"] = VISUAL_MODE_EDITORIAL
+        out_file = _render_typographic_infographic_card(
+            payload=payload,
+            article=article,
+            category=category,
+            style=style,
+            output_path=output_path,
+        )
+        return out_file, False
+
+    canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_NAVY + (255,))
+    top_zone = _apply_photo_scrims(photo_img)
+    canvas.paste(top_zone, (0, 0), top_zone)
+    draw = ImageDraw.Draw(canvas)
+
     accent_rgb = style["accent"]
     highlight_rgb = style["highlight"]
 
@@ -1071,6 +1579,7 @@ def run_post_pipeline(
                     "relevance_reason": article.get("relevance_reason", ""),
                 },
                 "photo_used": photo_used,
+                "visual_mode": payload.get("visual_mode", VISUAL_MODE_EDITORIAL),
                 "output_image": str(out_path),
                 "generated": payload,
             }
@@ -1137,6 +1646,7 @@ def run_post_pipeline(
     metadata_dump: Dict[str, Any] = {
         "article": latest["article"] if latest else {},
         "photo_used": latest["photo_used"] if latest else False,
+        "visual_mode": latest.get("visual_mode", VISUAL_MODE_EDITORIAL) if latest else VISUAL_MODE_EDITORIAL,
         "output_image": latest["output_image"] if latest else output_image_file,
         "generated": latest["generated"] if latest else {},
         "publish_result": (

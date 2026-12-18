@@ -69,6 +69,11 @@ export type CameraMotion =
   | "pan-right"
   | "wipe-up";
 
+export type VisualMode =
+  | "reference_image"
+  | "stock_visual"
+  | "editorial_typographic";
+
 export interface StickerCue {
   trigger_word: string;
   scene_type: CartoonSceneType;
@@ -129,6 +134,7 @@ export interface OzUnpackedProps extends Record<string, unknown> {
   newsPhotoFile?: string;
   brollFile?: string;
   brollTier?: number;
+  visualMode?: VisualMode;
   templateId?: ReelTemplateId;
   cameraMotion?: CameraMotion;
   category?: BrandCategory | string;

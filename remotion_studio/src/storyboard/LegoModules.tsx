@@ -10,7 +10,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { CameraMotion } from "../types";
+import { CameraMotion, VisualMode } from "../types";
 import { CompactSamBadge } from "./CompactSamBadge";
 import {
   ScenePalette,
@@ -24,6 +24,8 @@ export interface ModuleRenderProps {
   isSpeaking: boolean;
   newsPhotoFile?: string;
   brollFile?: string;
+  visualMode?: VisualMode;
+  keyTakeaway?: string;
   cameraMotion: CameraMotion;
   ctaQuestionFallback: string;
 }
@@ -171,6 +173,8 @@ export const HookGate: React.FC<ModuleRenderProps> = ({
   palette,
   isSpeaking,
   newsPhotoFile,
+  visualMode,
+  keyTakeaway,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
@@ -444,8 +448,8 @@ export const HookGate: React.FC<ModuleRenderProps> = ({
         )}
       </div>
 
-      {/* Framed Editorial Photo Anchor Strip (anchors the hook in real story imagery — ZERO SOURCE/PHOTO credit text) */}
-      {newsPhotoFile && (
+      {/* Framed Editorial Photo Anchor Strip OR Kinetic Key-Takeaway Card when no media exists */}
+      {newsPhotoFile && visualMode !== "editorial_typographic" ? (
         <div
           style={{
             height: 310,
@@ -477,6 +481,75 @@ export const HookGate: React.FC<ModuleRenderProps> = ({
                 "linear-gradient(180deg, rgba(15,23,42,0.08) 0%, rgba(15,23,42,0.52) 100%)",
             }}
           />
+        </div>
+      ) : (
+        <div
+          style={{
+            borderRadius: 26,
+            background: palette.cardBg,
+            border: `2px solid ${palette.accent}`,
+            boxShadow: palette.cardShadow,
+            padding: "28px 32px",
+            position: "relative",
+            overflow: "hidden",
+            flexShrink: 0,
+            transform: `translateY(${(1 - photoReveal) * 20}px)`,
+            opacity: photoReveal,
+          }}
+        >
+          {/* Animated Kinetic Left Accent Rail */}
+          <div
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 9,
+              background: palette.accent,
+            }}
+          />
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              marginBottom: 10,
+              paddingLeft: 8,
+            }}
+          >
+            <div
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: "50%",
+                background: palette.accent,
+              }}
+            />
+            <span
+              style={{
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: 19,
+                letterSpacing: "0.1em",
+                color: palette.accent,
+                textTransform: "uppercase",
+              }}
+            >
+              KEY TAKEAWAY
+            </span>
+          </div>
+          <div
+            style={{
+              paddingLeft: 8,
+              fontFamily: STYLE_GUIDE.fontBody,
+              fontWeight: 600,
+              fontSize: 28,
+              lineHeight: 1.32,
+              color: palette.textPrimary,
+            }}
+          >
+            {keyTakeaway || osd.subtitle || osd.headline}
+          </div>
         </div>
       )}
     </div>
@@ -1133,9 +1206,316 @@ export const LeaderboardMeter: React.FC<ModuleRenderProps> = ({
 };
 
 // ============================================================================
-// LEGO BLOCK 6: MediaKenBurns (Real Article Photo Full-Bleed, ZERO SOURCE Text)
+// LEGO BLOCK 6: MediaKenBurns (Real Photo / Stock B-Roll OR Kinetic Fact-Card Fallback)
 // ============================================================================
-export const MediaKenBurns: React.FC<ModuleRenderProps> = ({
+const KineticEditorialFactStage: React.FC<ModuleRenderProps> = ({
+  scene,
+  palette,
+  isSpeaking,
+  keyTakeaway,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const osd = scene.on_screen_data;
+
+  const vaultSlam = spring({
+    frame: Math.max(0, frame - 4),
+    fps,
+    config: { damping: 13, stiffness: 190, mass: 0.7 },
+  });
+  const barSweep = spring({
+    frame: Math.max(0, frame - 8),
+    fps,
+    config: { damping: 14, stiffness: 130 },
+  });
+
+  const parsedStat = osd.primary_stat ? parseNumericToken(osd.primary_stat) : null;
+  const animatedStat = parsedStat
+    ? `${parsedStat.prefix}${(parsedStat.target * barSweep).toLocaleString("en-AU", {
+        minimumFractionDigits: parsedStat.decimals,
+        maximumFractionDigits: parsedStat.decimals,
+      })}${parsedStat.suffix}`
+    : osd.primary_stat || "";
+
+  const factItems =
+    osd.items && osd.items.length > 0
+      ? osd.items.slice(0, 3)
+      : [
+          {
+            label: "CORE INSIGHT",
+            value: osd.subtitle || osd.headline,
+            numeric: 0,
+            highlight: true,
+          },
+          ...(keyTakeaway && keyTakeaway !== osd.subtitle
+            ? [
+                {
+                  label: "WHY IT MATTERS",
+                  value: keyTakeaway,
+                  numeric: 0,
+                  highlight: false,
+                },
+              ]
+            : []),
+        ];
+
+  return (
+    <div style={MODULE_STAGE_STYLE}>
+      {/* Animated Kinetic Accent Rails framing the editorial stage */}
+      <div
+        style={{
+          position: "absolute",
+          left: -48,
+          top: -156,
+          bottom: -616,
+          width: 10,
+          background: palette.accent,
+          transform: `scaleY(${barSweep})`,
+          transformOrigin: "top center",
+        }}
+      />
+
+      <ModuleHeader
+        eyebrow="EDITORIAL BRIEF"
+        headline={osd.headline}
+        subtitle={osd.subtitle}
+        scene={scene}
+        palette={palette}
+        isSpeaking={isSpeaking}
+      />
+
+      {/* Full-Height Kinetic Typography & Animated Fact-Card Centerpiece */}
+      <div
+        style={{
+          flex: 1,
+          borderRadius: 30,
+          background: palette.cardBg,
+          border: `2.5px solid ${palette.accent}`,
+          boxShadow: palette.cardShadow,
+          padding: "38px 36px",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          gap: 24,
+          position: "relative",
+          overflow: "hidden",
+          transform: `scale(${0.93 + vaultSlam * 0.07})`,
+          opacity: vaultSlam,
+        }}
+      >
+        {/* Top Kinetic Sweep Bar */}
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            height: 8,
+            width: `${barSweep * 100}%`,
+            background: palette.accent,
+          }}
+        />
+
+        {/* Hero Stat or Kinetic Callout Headline */}
+        {animatedStat ? (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 22,
+              paddingBottom: 24,
+              borderBottom: `1.5px solid ${palette.cardBorder}`,
+            }}
+          >
+            <div>
+              <div
+                style={{
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: 20,
+                  letterSpacing: "0.1em",
+                  color: palette.textSecondary,
+                  textTransform: "uppercase",
+                  marginBottom: 8,
+                }}
+              >
+                KEY FIGURE
+              </div>
+              <div
+                style={{
+                  fontFamily: STYLE_GUIDE.fontHeading,
+                  fontWeight: 800,
+                  fontSize: animatedStat.length > 7 ? 68 : 96,
+                  lineHeight: 0.96,
+                  color: palette.accent,
+                }}
+              >
+                {animatedStat}
+              </div>
+            </div>
+            <div
+              style={{
+                width: 96,
+                height: 96,
+                borderRadius: 24,
+                background: palette.accentSoft,
+                border: `2.5px solid ${palette.accent}`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                transform: `scale(${0.78 + barSweep * 0.22})`,
+              }}
+            >
+              <svg width="46" height="46" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M4 17l6-6 4 4 6-8"
+                  stroke={palette.accent}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M15 7h5v5"
+                  stroke={palette.accent}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+          </div>
+        ) : (
+          <div
+            style={{
+              paddingBottom: 20,
+              borderBottom: `1.5px solid ${palette.cardBorder}`,
+            }}
+          >
+            <div
+              style={{
+                width: `${40 + barSweep * 120}px`,
+                height: 8,
+                borderRadius: 999,
+                background: palette.accent,
+                marginBottom: 16,
+              }}
+            />
+            <div
+              style={{
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: 46,
+                lineHeight: 1.08,
+                color: palette.textPrimary,
+              }}
+            >
+              {osd.headline}
+            </div>
+          </div>
+        )}
+
+        {/* Animated Sequential Key Fact / Takeaway Pop Cards */}
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+            gap: 20,
+          }}
+        >
+          {factItems.map((item, idx) => {
+            const pop = spring({
+              frame: Math.max(0, frame - 10 - idx * 9),
+              fps,
+              config: { damping: 12, stiffness: 210, mass: 0.6 },
+            });
+            return (
+              <div
+                key={idx}
+                style={{
+                  borderRadius: 20,
+                  padding: "22px 24px",
+                  background: item.highlight ? palette.accentSoft : palette.bgSubtle,
+                  border: `2px solid ${item.highlight ? palette.accent : palette.cardBorder}`,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 20,
+                  transform: `translateX(${(1 - pop) * -32}px) scale(${0.94 + pop * 0.06})`,
+                  opacity: pop,
+                }}
+              >
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 15,
+                    background: palette.accent,
+                    color: palette.accentFg,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontFamily: STYLE_GUIDE.fontHeading,
+                    fontWeight: 800,
+                    fontSize: 24,
+                    flexShrink: 0,
+                  }}
+                >
+                  0{idx + 1}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontFamily: STYLE_GUIDE.fontHeading,
+                      fontWeight: 800,
+                      fontSize: 21,
+                      letterSpacing: "0.08em",
+                      color: item.highlight ? palette.accent : palette.textSecondary,
+                      textTransform: "uppercase",
+                      marginBottom: 4,
+                    }}
+                  >
+                    {item.label}
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: STYLE_GUIDE.fontBody,
+                      fontWeight: 600,
+                      fontSize: 27,
+                      lineHeight: 1.26,
+                      color: palette.textPrimary,
+                    }}
+                  >
+                    {item.value}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const MediaKenBurns: React.FC<ModuleRenderProps> = (props) => {
+  const { newsPhotoFile, brollFile, visualMode } = props;
+
+  // Step 3 Fallback: If no article image and no stock B-roll (or explicit editorial_typographic),
+  // switch seamlessly into Full-Screen Kinetic Typography & Animated Fact-Card mode (never blank!)
+  const hasMedia =
+    visualMode !== "editorial_typographic" &&
+    (Boolean(newsPhotoFile) || Boolean(brollFile));
+
+  if (!hasMedia) {
+    return <KineticEditorialFactStage {...props} />;
+  }
+
+  return <MediaKenBurnsWithMedia {...props} />;
+};
+
+const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
   scene,
   palette,
   isSpeaking,

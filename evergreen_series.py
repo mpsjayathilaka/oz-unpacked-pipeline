@@ -110,6 +110,14 @@ class EvergreenSlotPayload(BaseModel):
         default_factory=list,
         description="2 specific topic hashtags (NO publisher names like #ABCNews or #SBSNews).",
     )
+    visual_keywords: List[str] = Field(
+        default_factory=list,
+        description="2 to 3 short English photo search phrases for optional stock visual fallback.",
+    )
+    takeaway_pills: List[str] = Field(
+        default_factory=list,
+        description="2 concise takeaway/stat callouts (max 10 words each, e.g. 'Offset Account: Instant access plus daily interest savings').",
+    )
 
 
 def resolve_slot_for_date(now_utc: Optional[datetime] = None) -> Optional[str]:
@@ -203,6 +211,8 @@ def normalize_evergreen_payload(
         "deck": deck,
         "hashtags": smart_tags,
         "fb_post_caption": clean_caption,
+        "visual_keywords": [str(k).strip() for k in (raw_data.get("visual_keywords") or []) if str(k).strip()][:3],
+        "takeaway_pills": [str(p).strip() for p in (raw_data.get("takeaway_pills") or []) if str(p).strip()][:2],
     }
 
 
@@ -247,6 +257,8 @@ STRICT GUIDELINES:
    - End with a short engaging discussion question.
    - CRITICAL: NEVER include any URLs, external links, "Source:", "Credit:", or hashtag blocks inside `fb_post_caption`.
 6. `topic_hashtags`: 2 specific topic hashtags (NO publisher names like `#ABCNews` or `#SBSNews`).
+7. `visual_keywords`: 2 to 3 short concrete English visual search phrases (e.g. `["australian home loan", "mortgage calculator"]`).
+8. `takeaway_pills`: 2 concise takeaway/stat callouts (max 10 words each, e.g. `"Offset Account: Reduces daily interest while keeping instant cash access"`).
 """.strip()
 
     primary_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
@@ -335,6 +347,7 @@ def run_evergreen_slot(
     meta: Dict[str, Any] = {
         "article": {"title": payload["hook_headline"], "date_str": date_str, "relevance_score": 9},
         "photo_used": photo_used,
+        "visual_mode": payload.get("visual_mode", "editorial_typographic"),
         "output_image": str(out_path),
         "generated": payload,
         "published_posts": [],

@@ -32,6 +32,12 @@ from broll_fetcher import (
     fetch_broll_clip,
     select_reel_template_and_motion,
 )
+from media_fallback import (
+    VISUAL_MODE_EDITORIAL,
+    VISUAL_MODE_REFERENCE,
+    VISUAL_MODE_STOCK,
+    resolve_reel_visuals,
+)
 from news_fetcher import BROWSER_HEADERS
 
 MAX_VOICEOVER_SECONDS = 55.5  # Guarantees total Reel <= 58s including 2s CTA outro
@@ -688,6 +694,8 @@ def render_video_remotion(
     broll_tier: int = 3,
     news_photo_local_path: Optional[Path] = None,
     storyboard_scenes: Optional[List[Dict[str, Any]]] = None,
+    visual_mode: Optional[str] = None,
+    pre_staged_photo_file: Optional[str] = None,
 ) -> Tuple[Path, Path]:
     """
     Stage voiceover/scene audio, news_photo.jpg, optional broll.mp4, synthesized BGM/5 SFX,
@@ -711,9 +719,11 @@ def render_video_remotion(
         shutil.copy2(audio_path, staged_audio)
         staged_audio_rel = "media/voiceover.mp3"
 
-    # Stage real article photo inside remotion_studio/public/news_photo.jpg
+    # Stage real article / stock photo inside remotion_studio/public/news_photo.jpg
     dest_photo = public_dir / "news_photo.jpg"
-    if news_photo_local_path and Path(news_photo_local_path).is_file():
+    if pre_staged_photo_file is not None:
+        news_photo_file = pre_staged_photo_file
+    elif news_photo_local_path and Path(news_photo_local_path).is_file():
         shutil.copy2(news_photo_local_path, dest_photo)
         news_photo_file = dest_photo.name
     else:
@@ -721,6 +731,15 @@ def render_video_remotion(
             image_url=str(article.get("image_url") or ""),
             dest_path=dest_photo,
         )
+
+    if visual_mode:
+        resolved_visual_mode = visual_mode
+    elif news_photo_file:
+        resolved_visual_mode = VISUAL_MODE_REFERENCE
+    elif broll_file:
+        resolved_visual_mode = VISUAL_MODE_STOCK
+    else:
+        resolved_visual_mode = VISUAL_MODE_EDITORIAL
 
     # Ensure all 5 SFX WAVs (whoosh, pop, chime, stamp, ding) + ambient BGM bed exist
     ensure_sfx_files(sfx_dir)
@@ -743,6 +762,7 @@ def render_video_remotion(
         "newsPhotoFile": news_photo_file,
         "brollFile": broll_file,
         "brollTier": broll_tier,
+        "visualMode": resolved_visual_mode,
         "templateId": template_id,
         "cameraMotion": camera_motion,
         "category": category,
@@ -885,27 +905,27 @@ def create_infographic_video(
         motion_override=motion_override,
     )
 
+    public_dir = REMOTION_DIR / "public"
+    dest_photo = public_dir / "news_photo.jpg"
     broll_dest = media_dir / "broll.mp4"
-    if skip_broll:
-        if broll_dest.exists():
-            broll_dest.unlink(missing_ok=True)
-        broll_info: Dict[str, Any] = {
-            "tier": 3,
-            "provider": "ken_burns",
-            "clip_id": None,
-            "video_path": "",
-            "matched_keyword": "",
-        }
-    else:
-        broll_info = fetch_broll_clip(
-            keywords=script_payload.get("broll_keywords") or [],
-            output_mp4_path=broll_dest,
-            direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
-            used_ids_path=used_broll_path,
-            persist_used=persist_state,
-        )
 
-    broll_rel_file = "media/broll.mp4" if broll_info.get("video_path") and broll_dest.is_file() else ""
+    visual_res = resolve_reel_visuals(
+        image_url=str(article_payload.get("image_url") or ""),
+        keywords=script_payload.get("broll_keywords") or [],
+        dest_photo_path=dest_photo,
+        dest_broll_path=broll_dest,
+        title=str(article_payload.get("title") or script_payload.get("hook") or ""),
+        category=category,
+        direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
+        news_photo_local_path=news_photo_local_path,
+        used_broll_path=used_broll_path,
+        persist_used=persist_state,
+        skip_broll=skip_broll,
+    )
+
+    broll_info = visual_res["broll"]
+    broll_rel_file = visual_res["broll_file"]
+    visual_mode = visual_res["visual_mode"]
 
     output_path, props_file = render_video_remotion(
         article=article_payload,
@@ -917,9 +937,11 @@ def create_infographic_video(
         template_id=style_choice["template_id"],
         camera_motion=style_choice["camera_motion"],
         broll_file=broll_rel_file,
-        broll_tier=int(broll_info.get("tier") or 3),
-        news_photo_local_path=news_photo_local_path,
+        broll_tier=int(visual_res["broll_tier"]),
+        news_photo_local_path=None,
         storyboard_scenes=rendered_storyboard_scenes,
+        visual_mode=visual_mode,
+        pre_staged_photo_file=visual_res["news_photo_file"],
     )
 
     return {
@@ -930,5 +952,6 @@ def create_infographic_video(
         "storyboard_scenes": rendered_storyboard_scenes,
         "template_id": "storyboard_engine" if rendered_storyboard_scenes else style_choice["template_id"],
         "camera_motion": style_choice["camera_motion"],
+        "visual_mode": visual_mode,
         "broll": broll_info,
     }

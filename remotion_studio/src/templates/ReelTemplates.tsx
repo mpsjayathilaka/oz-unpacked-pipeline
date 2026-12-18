@@ -186,13 +186,39 @@ const HeroMediaLayer: React.FC<MediaStageProps> = ({
     slideIndex
   );
 
-  // Clean fallback dark/editorial canvas if an article had no image at all
+  // Living kinetic architectural backdrop when no photo/video is present (editorial_typographic)
+  const driftX = (frame * 0.4) % 64;
+  const driftY = (frame * 0.25) % 64;
   const fallbackBg = isLightPaper
-    ? `linear-gradient(135deg, #1E293B 0%, #0F172A 100%)`
-    : `radial-gradient(circle at 25% 25%, ${accentColor}40 0%, transparent 55%), linear-gradient(160deg, #0E1525 0%, ${COLORS.obsidian} 70%)`;
+    ? `radial-gradient(circle at 80% 18%, ${accentColor}30 0%, transparent 50%), linear-gradient(155deg, #1E293B 0%, #0F172A 100%)`
+    : `radial-gradient(circle at 22% 20%, ${accentColor}44 0%, transparent 54%), radial-gradient(circle at 84% 76%, ${COLORS.amber}24 0%, transparent 50%), linear-gradient(160deg, #0E1525 0%, ${COLORS.obsidian} 75%)`;
 
   return (
     <AbsoluteFill style={{ overflow: "hidden", background: fallbackBg }}>
+      {/* Editorial Typographic Living Grid + Kinetic Accent Bars when no media is available */}
+      {!hasPhoto && !hasBroll && (
+        <>
+          <AbsoluteFill
+            style={{
+              backgroundImage: `linear-gradient(rgba(148,163,184,0.085) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.085) 1px, transparent 1px)`,
+              backgroundSize: "64px 64px",
+              backgroundPosition: `${driftX}px ${driftY}px`,
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 10,
+              background: accentColor,
+              opacity: 0.9,
+            }}
+          />
+        </>
+      )}
+
       {/* 0-4s Authentic Article Photo (and Tier 3 full-duration Ken Burns fallback) */}
       {hasPhoto && (
         <AbsoluteFill style={{ opacity: hasBroll ? 1 - brollOpacity * 0.92 : 1 }}>

@@ -31,8 +31,10 @@ export const OzUnpackedComposition: React.FC<OzUnpackedProps> = (props) => {
         scenes={props.storyboardScenes}
         category={String(props.category || props.generated.category || "AUSTRALIA")}
         ctaQuestion={props.generated.cta_question || "What do you make of this?"}
+        keyTakeaway={props.generated.key_takeaway || ""}
         newsPhotoFile={props.newsPhotoFile}
         brollFile={props.brollFile}
+        visualMode={props.visualMode}
         cameraMotion={props.cameraMotion || "zoom-in"}
         bgmFile={props.bgmFile}
         sfxFiles={

@@ -12,7 +12,7 @@ import {
 import { linearTiming, TransitionSeries } from "@remotion/transitions";
 import { slide as slideTransition } from "@remotion/transitions/slide";
 import { wipe as wipeTransition } from "@remotion/transitions/wipe";
-import { CameraMotion, WordTiming } from "../types";
+import { CameraMotion, VisualMode, WordTiming } from "../types";
 import {
   ChecklistBoosters,
   ComparisonBars,
@@ -34,8 +34,10 @@ interface StoryboardCompositionProps {
   scenes: StoryboardScene[];
   category: string;
   ctaQuestion: string;
+  keyTakeaway?: string;
   newsPhotoFile?: string;
   brollFile?: string;
+  visualMode?: VisualMode;
   cameraMotion: CameraMotion;
   bgmFile?: string;
   sfxFiles?: SfxFileMap;
@@ -195,9 +197,19 @@ const StoryboardSceneCanvas: React.FC<{
   scene: StoryboardScene;
   newsPhotoFile?: string;
   brollFile?: string;
+  visualMode?: VisualMode;
+  keyTakeaway?: string;
   cameraMotion: CameraMotion;
   ctaQuestionFallback: string;
-}> = ({ scene, newsPhotoFile, brollFile, cameraMotion, ctaQuestionFallback }) => {
+}> = ({
+  scene,
+  newsPhotoFile,
+  brollFile,
+  visualMode,
+  keyTakeaway,
+  cameraMotion,
+  ctaQuestionFallback,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = getScenePalette(scene.bg_theme, scene.accent_color);
@@ -219,6 +231,8 @@ const StoryboardSceneCanvas: React.FC<{
     isSpeaking,
     newsPhotoFile,
     brollFile,
+    visualMode,
+    keyTakeaway,
     cameraMotion,
     ctaQuestionFallback,
   };
@@ -249,7 +263,10 @@ const StoryboardSceneCanvas: React.FC<{
       break;
   }
 
-  const isPhotoScene = scene.visual_module === "MediaKenBurns";
+  const hasPhotoOrVideo =
+    visualMode !== "editorial_typographic" &&
+    (Boolean(newsPhotoFile) || Boolean(brollFile));
+  const isPhotoScene = scene.visual_module === "MediaKenBurns" && hasPhotoOrVideo;
 
   return (
     <AbsoluteFill style={{ backgroundColor: palette.bg, overflow: "hidden" }}>
@@ -296,8 +313,10 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
   scenes,
   category,
   ctaQuestion,
+  keyTakeaway,
   newsPhotoFile,
   brollFile,
+  visualMode,
   cameraMotion,
   bgmFile,
   sfxFiles,
@@ -329,9 +348,12 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
   }
 
   const activeScene = safeScenes[activeIdx];
+  const hasAnyMedia =
+    visualMode !== "editorial_typographic" &&
+    (Boolean(newsPhotoFile) || Boolean(brollFile));
   const isLightHeader =
     activeScene?.bg_theme === "alabaster" &&
-    activeScene?.visual_module !== "MediaKenBurns";
+    !(activeScene?.visual_module === "MediaKenBurns" && hasAnyMedia);
   const activePalette = getScenePalette(
     activeScene?.bg_theme || "navy",
     activeScene?.accent_color || "mint"
@@ -453,6 +475,8 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
                 scene={scene}
                 newsPhotoFile={newsPhotoFile}
                 brollFile={brollFile}
+                visualMode={visualMode}
+                keyTakeaway={keyTakeaway}
                 cameraMotion={cameraMotion}
                 ctaQuestionFallback={ctaQuestion}
               />
