@@ -11,6 +11,10 @@ import {
   useVideoConfig,
 } from "remotion";
 import { CameraMotion, VisualMode } from "../types";
+import {
+  getGlassCardSurface,
+  GlassSpecularSweep,
+} from "../longform/AdvancedModules";
 import { SamRig } from "../longform/SamRig";
 import { CompactSamBadge } from "./CompactSamBadge";
 import {
@@ -842,23 +846,32 @@ export const FlippingCards: React.FC<ModuleRenderProps> = ({
           });
           const rotY = interpolate(flip, [0, 1], [-72, 0]);
           const fanTilt = (idx - 1) * 1.1;
+          const cardGlass = getGlassCardSurface(palette, Boolean(card.highlight));
 
           return (
             <div
               key={idx}
               style={{
                 borderRadius: 26,
-                background: card.highlight ? palette.accent : palette.cardBg,
-                border: `2.5px solid ${card.highlight ? palette.accent : palette.cardBorder}`,
-                boxShadow: palette.cardShadow,
+                ...cardGlass,
                 padding: "36px 32px",
                 display: "flex",
                 alignItems: "center",
                 gap: 24,
+                position: "relative",
+                overflow: "hidden",
                 transform: `rotateY(${rotY}deg) rotate(${fanTilt}deg) scale(${0.92 + flip * 0.08})`,
                 opacity: flip,
               }}
             >
+              <GlassSpecularSweep
+                frame={frame}
+                isLight={palette.isLight}
+                highlighted={Boolean(card.highlight)}
+                delayFrames={idx * 18}
+                period={130}
+                travelPx={920}
+              />
               <div
                 style={{
                   width: 72,

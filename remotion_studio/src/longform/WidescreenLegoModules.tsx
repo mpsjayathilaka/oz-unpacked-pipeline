@@ -9,6 +9,7 @@ import {
   useVideoConfig,
 } from "remotion";
 import { CompactSamBadge } from "../storyboard/CompactSamBadge";
+import { getGlassCardSurface, GlassSpecularSweep } from "./AdvancedModules";
 import { SamRig } from "./SamRig";
 import {
   ScenePalette,
@@ -1077,15 +1078,14 @@ export const FlippingCards16x9: React.FC<WidescreenModuleProps> = ({
           });
           const rotY = interpolate(flip, [0, 1], [-75, 0]);
           const accentFill = card.highlight;
+          const cardGlass = getGlassCardSurface(palette, Boolean(accentFill));
 
           return (
             <div
               key={idx}
               style={{
                 borderRadius: 30,
-                background: accentFill ? palette.accent : palette.cardBg,
-                border: `2.5px solid ${accentFill ? palette.accent : palette.cardBorder}`,
-                boxShadow: palette.cardShadow,
+                ...cardGlass,
                 padding: "36px 34px",
                 display: "flex",
                 flexDirection: "column",
@@ -1096,6 +1096,14 @@ export const FlippingCards16x9: React.FC<WidescreenModuleProps> = ({
                 opacity: flip,
               }}
             >
+              <GlassSpecularSweep
+                frame={frame}
+                isLight={palette.isLight}
+                highlighted={Boolean(accentFill)}
+                delayFrames={idx * 18}
+                period={135}
+                travelPx={860}
+              />
               {/* Top Accent Rail on non-filled cards */}
               {!accentFill && (
                 <div

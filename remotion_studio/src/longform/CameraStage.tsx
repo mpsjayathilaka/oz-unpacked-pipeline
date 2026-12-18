@@ -110,6 +110,17 @@ export const CameraStage: React.FC<CameraStageProps> = ({
   const sweepPeriod = isVertical ? 120 : 180;
   const lightSweepX = interpolate(frame % sweepPeriod, [0, sweepPeriod], [-460, width + 460]);
 
+  // Smooth drifting radial lighting sweep coordinates (CSS-only, zero WebGL overhead)
+  const orb1X = 18 + Math.sin(frame / 44) * 14 + p * 18;
+  const orb1Y = 20 + Math.cos(frame / 52) * 10;
+  const orb2X = 82 - Math.cos(frame / 48) * 14 - p * 14;
+  const orb2Y = 76 + Math.sin(frame / 40) * 12;
+  const radialSweepX = interpolate(frame % (sweepPeriod + 40), [0, sweepPeriod + 40], [-15, 115]);
+
+  // Pre-encoded lightweight 120x120 SVG stipple grain tile (cached once by Chromium -> fast CPU renders)
+  const svgGrainDataUri =
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='%23ffffff' fill-opacity='0.55'%3E%3Ccircle cx='9' cy='14' r='0.9'/%3E%3Ccircle cx='37' cy='8' r='0.8'/%3E%3Ccircle cx='71' cy='19' r='1.0'/%3E%3Ccircle cx='106' cy='11' r='0.8'/%3E%3Ccircle cx='22' cy='43' r='0.9'/%3E%3Ccircle cx='58' cy='38' r='0.8'/%3E%3Ccircle cx='91' cy='49' r='1.0'/%3E%3Ccircle cx='114' cy='39' r='0.7'/%3E%3Ccircle cx='14' cy='76' r='0.8'/%3E%3Ccircle cx='49' cy='68' r='1.0'/%3E%3Ccircle cx='82' cy='81' r='0.8'/%3E%3Ccircle cx='103' cy='72' r='0.9'/%3E%3Ccircle cx='28' cy='104' r='1.0'/%3E%3Ccircle cx='66' cy='111' r='0.8'/%3E%3Ccircle cx='97' cy='102' r='0.9'/%3E%3C/g%3E%3Cg fill='%230f172a' fill-opacity='0.45'%3E%3Ccircle cx='18' cy='26' r='0.8'/%3E%3Ccircle cx='51' cy='22' r='0.9'/%3E%3Ccircle cx='88' cy='31' r='0.8'/%3E%3Ccircle cx='33' cy='57' r='0.9'/%3E%3Ccircle cx='74' cy='61' r='0.8'/%3E%3Ccircle cx='109' cy='55' r='0.9'/%3E%3Ccircle cx='11' cy='94' r='0.9'/%3E%3Ccircle cx='44' cy='91' r='0.8'/%3E%3Ccircle cx='84' cy='96' r='0.9'/%3E%3C/g%3E%3C/svg%3E\")";
+
   const shapeStroke = palette.isLight
     ? "rgba(15, 23, 42, 0.075)"
     : "rgba(248, 250, 252, 0.075)";
@@ -163,8 +174,19 @@ export const CameraStage: React.FC<CameraStageProps> = ({
                 (camScale - 1) * 0.2
               ).toFixed(4)})`,
               background: palette.isLight
-                ? `radial-gradient(circle at 84% 16%, ${palette.accentSoft} 0%, transparent 46%), radial-gradient(circle at 12% 84%, rgba(15, 23, 42, 0.06) 0%, transparent 48%), linear-gradient(180deg, ${STYLE_GUIDE.alabaster} 0%, #E9EEF5 100%)`
-                : `radial-gradient(circle at 18% 18%, ${palette.accentSoft} 0%, transparent 46%), radial-gradient(circle at 84% 82%, rgba(245, 158, 11, 0.13) 0%, transparent 48%), linear-gradient(155deg, ${STYLE_GUIDE.navy} 0%, ${STYLE_GUIDE.navyDeep} 100%)`,
+                ? `radial-gradient(circle at ${orb1X.toFixed(1)}% ${orb1Y.toFixed(1)}%, ${palette.accentSoft} 0%, transparent 46%), radial-gradient(circle at ${orb2X.toFixed(1)}% ${orb2Y.toFixed(1)}%, rgba(15, 23, 42, 0.065) 0%, transparent 48%), linear-gradient(180deg, ${STYLE_GUIDE.alabaster} 0%, #E9EEF5 100%)`
+                : `radial-gradient(circle at ${orb1X.toFixed(1)}% ${orb1Y.toFixed(1)}%, ${palette.accentSoft} 0%, transparent 48%), radial-gradient(circle at ${orb2X.toFixed(1)}% ${orb2Y.toFixed(1)}%, rgba(245, 158, 11, 0.14) 0%, transparent 48%), linear-gradient(155deg, ${STYLE_GUIDE.navy} 0%, ${STYLE_GUIDE.navyDeep} 100%)`,
+            }}
+          />
+
+          {/* Subtle Animated Radial Lighting Sweep (2.5D Studio Key Light) */}
+          <AbsoluteFill
+            style={{
+              zIndex: 1,
+              pointerEvents: "none",
+              background: palette.isLight
+                ? `radial-gradient(ellipse 46% 36% at ${radialSweepX.toFixed(1)}% 24%, rgba(255, 255, 255, 0.55) 0%, transparent 72%)`
+                : `radial-gradient(ellipse 48% 38% at ${radialSweepX.toFixed(1)}% 22%, ${palette.accentSoft} 0%, rgba(248, 250, 252, 0.04) 42%, transparent 74%)`,
             }}
           />
 
@@ -176,18 +198,6 @@ export const CameraStage: React.FC<CameraStageProps> = ({
               backgroundImage: `radial-gradient(${dotColor} 1.6px, transparent 1.6px)`,
               backgroundSize: "48px 48px",
               backgroundPosition: `${dotShiftX.toFixed(1)}px ${dotShiftY.toFixed(1)}px`,
-            }}
-          />
-
-          {/* Lightweight Cached Micro-Grain Texture (avoids per-frame full-viewport feTurbulence CPU rasterization) */}
-          <AbsoluteFill
-            style={{
-              zIndex: 2,
-              pointerEvents: "none",
-              opacity: palette.isLight ? 0.032 : 0.04,
-              backgroundImage:
-                "repeating-radial-gradient(circle at 17% 32%, rgba(255,255,255,0.45) 0 1px, transparent 1px 11px), repeating-radial-gradient(circle at 83% 68%, rgba(15,23,42,0.45) 0 1px, transparent 1px 13px)",
-              backgroundSize: "140px 140px",
             }}
           />
 
@@ -293,6 +303,28 @@ export const CameraStage: React.FC<CameraStageProps> = ({
           })}
         </svg>
       </AbsoluteFill>
+
+      {/* ==================== LAYER 4: SOFT BROADCAST VIGNETTE + SVG GRAIN ==================== */}
+      <AbsoluteFill
+        style={{
+          zIndex: 28,
+          pointerEvents: "none",
+          background:
+            palette.isLight && !backgroundMedia
+              ? "radial-gradient(ellipse at 50% 48%, transparent 58%, rgba(15, 23, 42, 0.085) 100%)"
+              : "radial-gradient(ellipse at 50% 46%, transparent 52%, rgba(7, 13, 27, 0.40) 100%)",
+        }}
+      />
+      <AbsoluteFill
+        style={{
+          zIndex: 29,
+          pointerEvents: "none",
+          opacity: palette.isLight && !backgroundMedia ? 0.09 : 0.075,
+          backgroundImage: svgGrainDataUri,
+          backgroundSize: "120px 120px",
+          backgroundRepeat: "repeat",
+        }}
+      />
     </AbsoluteFill>
   );
 };

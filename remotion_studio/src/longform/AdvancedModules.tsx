@@ -42,6 +42,101 @@ const STAGE_16X9: React.CSSProperties = {
   justifyContent: "center",
 };
 
+/**
+ * CPU-fast 2.5D optical glassmorphism surface style (crisp translucent glass gradient,
+ * top specular rim, and soft multi-layer elevation shadows; zero heavy WebGL/blur shaders).
+ */
+export function getGlassCardSurface(
+  palette: ScenePalette,
+  highlighted = false
+): Pick<React.CSSProperties, "background" | "border" | "boxShadow"> {
+  if (highlighted) {
+    return {
+      background: `linear-gradient(148deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.04) 44%, rgba(15, 23, 42, 0.12) 100%), ${palette.accent}`,
+      border: `2px solid rgba(255, 255, 255, 0.34)`,
+      boxShadow: palette.isLight
+        ? "0 24px 48px rgba(15, 23, 42, 0.22), 0 8px 18px rgba(15, 23, 42, 0.10), inset 0 1.5px 0 rgba(255, 255, 255, 0.48)"
+        : "0 26px 56px rgba(2, 6, 23, 0.62), 0 8px 22px rgba(2, 6, 23, 0.38), inset 0 1.5px 0 rgba(255, 255, 255, 0.44)",
+    };
+  }
+  if (palette.isLight) {
+    return {
+      background:
+        "linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 252, 0.89) 100%)",
+      border: "2px solid rgba(15, 23, 42, 0.13)",
+      boxShadow:
+        "0 24px 52px rgba(15, 23, 42, 0.12), 0 6px 16px rgba(15, 23, 42, 0.06), inset 0 1.5px 0 rgba(255, 255, 255, 0.96)",
+    };
+  }
+  return {
+    background:
+      "linear-gradient(155deg, rgba(30, 41, 59, 0.90) 0%, rgba(15, 23, 42, 0.84) 100%)",
+    border: "2px solid rgba(248, 250, 252, 0.16)",
+    boxShadow:
+      "0 28px 62px rgba(2, 6, 23, 0.58), 0 8px 22px rgba(2, 6, 23, 0.36), inset 0 1.5px 0 rgba(248, 250, 252, 0.18)",
+  };
+}
+
+/** Crisp top glass highlight rail + subtle diagonal specular shimmer sweep (pure CSS, fast on CPU). */
+export const GlassSpecularSweep: React.FC<{
+  frame: number;
+  isLight: boolean;
+  highlighted?: boolean;
+  delayFrames?: number;
+  period?: number;
+  travelPx?: number;
+}> = ({
+  frame,
+  isLight,
+  highlighted = false,
+  delayFrames = 0,
+  period = 135,
+  travelPx = 1180,
+}) => {
+  const phase = ((frame - delayFrames) % period + period) % period;
+  const sweepX = interpolate(phase, [0, period], [-280, travelPx]);
+  const bandTint = highlighted
+    ? "rgba(255, 255, 255, 0.28)"
+    : isLight
+    ? "rgba(255, 255, 255, 0.58)"
+    : "rgba(248, 250, 252, 0.11)";
+  const rimTint = highlighted
+    ? "rgba(255, 255, 255, 0.55)"
+    : isLight
+    ? "rgba(255, 255, 255, 0.92)"
+    : "rgba(248, 250, 252, 0.26)";
+
+  return (
+    <>
+      <div
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 22,
+          right: 22,
+          height: 1.5,
+          background: `linear-gradient(90deg, transparent, ${rimTint}, transparent)`,
+          pointerEvents: "none",
+          zIndex: 4,
+        }}
+      />
+      <div
+        style={{
+          position: "absolute",
+          top: -60,
+          bottom: -60,
+          left: sweepX,
+          width: 160,
+          background: `linear-gradient(90deg, transparent 0%, ${bandTint} 46%, rgba(255, 255, 255, 0.05) 68%, transparent 100%)`,
+          transform: "skewX(-22deg)",
+          pointerEvents: "none",
+          zIndex: 4,
+        }}
+      />
+    </>
+  );
+};
+
 /** Safe vertical 9:16 stage: below top header (146px), clear of right 124px & bottom 612px (captions at 1320px). */
 const STAGE_9X16: React.CSSProperties = {
   position: "absolute",
@@ -980,21 +1075,23 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
     ? `${sampleParsed.prefix}${Math.round(dotNum).toLocaleString("en-AU")}${sampleParsed.suffix}`
     : `${Math.round(dotNum)}`;
 
+  const chartGlass = getGlassCardSurface(palette, false);
   const chartCard = (
     <div
       style={{
         flex: 1,
         height: isVertical ? undefined : 760,
         borderRadius: 30,
-        background: palette.cardBg,
-        border: `2.5px solid ${palette.cardBorder}`,
-        boxShadow: palette.cardShadow,
+        ...chartGlass,
         padding: isVertical ? "28px 28px" : "36px 40px",
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
+        position: "relative",
+        overflow: "hidden",
       }}
     >
+      <GlassSpecularSweep frame={frame} isLight={palette.isLight} period={150} travelPx={1260} />
       <div
         style={{
           display: "flex",
@@ -1002,12 +1099,25 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
           justifyContent: "space-between",
           paddingBottom: 14,
           borderBottom: `1.5px solid ${palette.cardBorder}`,
+          position: "relative",
+          zIndex: 6,
         }}
       >
         <span style={{ fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 19, letterSpacing: "0.08em", color: palette.textSecondary, textTransform: "uppercase" }}>
           LIVE CURVE TRACKER
         </span>
-        <div style={{ padding: "8px 20px", borderRadius: 999, background: palette.accent, color: palette.accentFg, fontFamily: STYLE_GUIDE.fontHeading, fontWeight: 800, fontSize: 24 }}>
+        <div
+          style={{
+            padding: "8px 20px",
+            borderRadius: 999,
+            background: palette.accent,
+            color: palette.accentFg,
+            fontFamily: STYLE_GUIDE.fontHeading,
+            fontWeight: 800,
+            fontSize: 24,
+            boxShadow: "0 8px 20px rgba(15, 23, 42, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.35)",
+          }}
+        >
           {osd.primary_stat || liveDotLabel}
         </div>
       </div>
@@ -1016,7 +1126,7 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
         width={chartW}
         height={chartH}
         viewBox={`0 0 ${chartW} ${chartH}`}
-        style={{ width: "100%", height: isVertical ? 545 : 510, overflow: "visible", margin: isVertical ? "auto 0" : undefined }}
+        style={{ width: "100%", height: isVertical ? 545 : 510, overflow: "visible", margin: isVertical ? "auto 0" : undefined, position: "relative", zIndex: 6 }}
       >
         <defs>
           <linearGradient id="area-glow" x1="0" y1="0" x2="0" y2="1">
@@ -1041,6 +1151,17 @@ export const LiveLineChart: React.FC<AdvancedModuleProps> = ({
         })}
 
         <path d={areaPath} fill="url(#area-glow)" clipPath="url(#area-reveal-clip)" />
+        {/* Soft 2.5D Outer Curve Glow Halo */}
+        <path
+          d={linePath}
+          stroke={palette.accent}
+          strokeWidth="15"
+          strokeOpacity="0.18"
+          strokeLinecap="round"
+          fill="none"
+          strokeDasharray={pathApproxLen}
+          strokeDashoffset={pathApproxLen * (1 - drawProg)}
+        />
         <path
           d={linePath}
           stroke={palette.accent}
@@ -1207,22 +1328,24 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
     Math.max(54, Math.floor(durationInFrames * 0.72))
   );
 
+  const barsGlass = getGlassCardSurface(palette, false);
   const barsCard = (
     <div
       style={{
         flex: 1,
         height: isVertical ? undefined : 760,
         borderRadius: 30,
-        background: palette.cardBg,
-        border: `2.5px solid ${palette.cardBorder}`,
-        boxShadow: palette.cardShadow,
+        ...barsGlass,
         padding: isVertical ? "32px 28px" : "42px 44px",
         display: "flex",
         flexDirection: "column",
         justifyContent: "center",
         gap: items.length <= 3 ? 38 : 26,
+        position: "relative",
+        overflow: "hidden",
       }}
     >
+      <GlassSpecularSweep frame={frame} isLight={palette.isLight} period={145} travelPx={1260} />
       {items.map((item, idx) => {
         const barStartF = barBeatFrames[idx] ?? 6 + idx * 8;
         const barElastic = spring({
@@ -1274,12 +1397,28 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
               style={{
                 height: items.length <= 3 ? 48 : 38,
                 borderRadius: 14,
-                background: palette.isLight ? "rgba(15,23,42,0.08)" : "rgba(248,250,252,0.10)",
+                background: palette.isLight ? "rgba(15,23,42,0.08)" : "rgba(248,250,252,0.09)",
+                border: palette.isLight ? "1px solid rgba(15,23,42,0.08)" : "1px solid rgba(248,250,252,0.10)",
+                boxShadow: "inset 0 2px 5px rgba(2, 6, 23, 0.20)",
                 overflow: "hidden",
                 position: "relative",
               }}
             >
-              <div style={{ width: `${widthPct}%`, height: "100%", borderRadius: 14, background: barBg, position: "relative", overflow: "hidden" }}>
+              <div
+                style={{
+                  width: `${widthPct}%`,
+                  height: "100%",
+                  borderRadius: 14,
+                  background: item.highlight
+                    ? `linear-gradient(180deg, rgba(255,255,255,0.22) 0%, transparent 55%), ${barBg}`
+                    : `linear-gradient(180deg, rgba(255,255,255,0.12) 0%, transparent 60%), ${barBg}`,
+                  boxShadow: item.highlight
+                    ? "0 6px 18px rgba(15, 23, 42, 0.30), inset 0 1.5px 0 rgba(255,255,255,0.42)"
+                    : "inset 0 1px 0 rgba(255,255,255,0.20)",
+                  position: "relative",
+                  overflow: "hidden",
+                }}
+              >
                 {item.highlight && (
                   <div
                     style={{
@@ -1287,8 +1426,8 @@ export const AnimatedBarRace: React.FC<AdvancedModuleProps> = ({
                       top: 0,
                       bottom: 0,
                       left: shimmerX,
-                      width: 140,
-                      background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent)",
+                      width: 150,
+                      background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.48), transparent)",
                       transform: "skewX(-22deg)",
                     }}
                   />
@@ -1409,16 +1548,14 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
         });
         const rotY = interpolate(flip, [0, 1], [-80, 0]);
         const fanZ = (idx - 1) * (isVertical ? 0.8 : 1.8) * flip;
-        const shimmer = interpolate((frame - idx * 16 + 120) % 130, [0, 130], [-260, 860]);
+        const cardGlass = getGlassCardSurface(palette, Boolean(card.highlight));
 
         return (
           <div
             key={idx}
             style={{
               borderRadius: 26,
-              background: card.highlight ? palette.accent : palette.cardBg,
-              border: `2.5px solid ${card.highlight ? palette.accent : palette.cardBorder}`,
-              boxShadow: palette.cardShadow,
+              ...cardGlass,
               padding: isVertical ? "26px 28px" : "36px 34px",
               display: "flex",
               flexDirection: isVertical ? "row" : "column",
@@ -1431,17 +1568,13 @@ export const CardFanDeck: React.FC<AdvancedModuleProps> = ({
               opacity: flip,
             }}
           >
-            <div
-              style={{
-                position: "absolute",
-                top: -40,
-                bottom: -40,
-                left: shimmer,
-                width: 140,
-                background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.22), transparent)",
-                transform: "skewX(-20deg)",
-                pointerEvents: "none",
-              }}
+            <GlassSpecularSweep
+              frame={frame}
+              isLight={palette.isLight}
+              highlighted={Boolean(card.highlight)}
+              delayFrames={idx * 18}
+              period={130}
+              travelPx={900}
             />
 
             <div style={{ flex: 1 }}>
