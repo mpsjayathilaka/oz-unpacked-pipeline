@@ -1,14 +1,16 @@
 {
-  "last_template": "modern_split",
-  "last_motion": "zoom-out",
-  "motion_index": 1,
+  "last_template": "breaking_desk",
+  "last_motion": "pan-left",
+  "motion_index": 2,
   "recent_templates": [
     "breaking_desk",
-    "modern_split"
+    "modern_split",
+    "breaking_desk"
   ],
   "recent_motions": [
     "zoom-in",
-    "zoom-out"
+    "zoom-out",
+    "pan-left"
   ],
-  "updated_at": "2026-12-18T05:37:17Z"
+  "updated_at": "2026-12-18T08:46:20Z"
 }
