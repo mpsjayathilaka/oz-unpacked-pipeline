@@ -487,8 +487,8 @@ export const SamRig: React.FC<SamRigProps> = ({
         flexDirection: "column",
         alignItems: "center",
         position: "relative",
-        transform: `translateX(${bodyX.toFixed(1)}px) scale(${0.86 + enter * 0.14})`,
-        opacity: enter,
+        transform: `translateX(${bodyX.toFixed(1)}px) scale(${0.90 + enter * 0.10})`,
+        opacity: Math.min(1, 0.82 + enter * 0.18),
       }}
     >
       {/* Speech Bubble Callout above Sam */}

@@ -305,11 +305,20 @@ const StoryboardSceneCanvas: React.FC<{
 
       {/* Hybrid News Photo / B-Roll OR Advanced Motion Graphics inside responsive Virtual Camera + 3-Layer Parallax */}
       {isPhotoScene ? (
-        <CameraStage palette={palette} cameraMove={cameraMove} backgroundMedia={content}>
+        <CameraStage
+          palette={palette}
+          cameraMove={cameraMove}
+          backgroundMedia={content}
+          isOpeningHook={sceneIdx === 0}
+        >
           <div />
         </CameraStage>
       ) : (
-        <CameraStage palette={palette} cameraMove={cameraMove}>
+        <CameraStage
+          palette={palette}
+          cameraMove={cameraMove}
+          isOpeningHook={sceneIdx === 0}
+        >
           {content}
         </CameraStage>
       )}
@@ -406,6 +415,23 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
 
   const catLabel =
     category === "VISA_LAW" ? "VISA & LAW" : String(category || "AUSTRALIA").toUpperCase();
+
+  // First-2-second (frames 0-60) Category-Matched Hook Badge Pulse
+  const rawCatUpper = String(category || "AUSTRALIA").toUpperCase();
+  const hookBadgeLabel = rawCatUpper.includes("BREAKING")
+    ? "BREAKING"
+    : rawCatUpper.includes("WEATHER")
+    ? "WEATHER ALERT"
+    : rawCatUpper.includes("FINANCE") || rawCatUpper.includes("COST") || rawCatUpper.includes("TAX")
+    ? "MONEY ALERT"
+    : rawCatUpper.includes("VISA") || rawCatUpper.includes("LAW")
+    ? "NEW RULE"
+    : "KEY SHIFT";
+  const isHookWindow = activeIdx === 0 && frame < 60;
+  const hookPulseCycle = (frame % 26) / 26;
+  const hookBadgeScale = isHookWindow
+    ? 1 + 0.075 * Math.sin(Math.min(1, frame / 54) * Math.PI * 3) * (1 - frame / 60)
+    : 1;
 
   return (
     <AbsoluteFill style={{ backgroundColor: STYLE_GUIDE.navy }}>
@@ -537,19 +563,54 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div
-            style={{
-              padding: "9px 18px",
-              borderRadius: 999,
-              background: activePalette.accent,
-              color: activePalette.accentFg,
-              fontFamily: STYLE_GUIDE.fontHeading,
-              fontWeight: 800,
-              fontSize: 19,
-              letterSpacing: "0.07em",
-            }}
-          >
-            {catLabel}
+          <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+            {/* Concentric glowing pulse halo during the first-2s pattern-interrupt hook */}
+            {isHookWindow && (
+              <div
+                style={{
+                  position: "absolute",
+                  inset: -4,
+                  borderRadius: 999,
+                  border: `2.5px solid ${activePalette.accent}`,
+                  transform: `scale(${(1 + hookPulseCycle * 0.32).toFixed(3)})`,
+                  opacity: Math.max(0, (1 - hookPulseCycle) * 0.85 * (1 - frame / 68)),
+                  pointerEvents: "none",
+                }}
+              />
+            )}
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "9px 18px",
+                borderRadius: 999,
+                background: activePalette.accent,
+                color: activePalette.accentFg,
+                fontFamily: STYLE_GUIDE.fontHeading,
+                fontWeight: 800,
+                fontSize: 19,
+                letterSpacing: "0.07em",
+                boxShadow: isHookWindow
+                  ? `0 0 22px ${activePalette.accent}, inset 0 1px 0 rgba(255,255,255,0.40)`
+                  : "inset 0 1px 0 rgba(255,255,255,0.28)",
+                transform: `scale(${hookBadgeScale.toFixed(4)})`,
+              }}
+            >
+              {isHookWindow && (
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: "50%",
+                    background: activePalette.accentFg,
+                    opacity: 0.45 + 0.55 * Math.abs(Math.sin(frame * 0.35)),
+                    display: "inline-block",
+                  }}
+                />
+              )}
+              {isHookWindow ? hookBadgeLabel : catLabel}
+            </div>
           </div>
           <div
             style={{

@@ -20,6 +20,8 @@ interface CameraStageProps {
   cameraMove?: CameraMovePreset | string;
   /** Optional full-bleed photo/B-roll layer rendered behind midground overlays inside the Virtual Camera. */
   backgroundMedia?: React.ReactNode;
+  /** Enables the first-1.5s 9:16 pattern-interrupt hook (elastic zoom-punch, impact micro-shake, accent slash). */
+  isOpeningHook?: boolean;
   children: React.ReactNode;
 }
 
@@ -33,6 +35,7 @@ export const CameraStage: React.FC<CameraStageProps> = ({
   palette,
   cameraMove = "zoom_into_data",
   backgroundMedia,
+  isOpeningHook = false,
   children,
 }) => {
   const frame = useCurrentFrame();
@@ -94,9 +97,43 @@ export const CameraStage: React.FC<CameraStageProps> = ({
     }
   }
 
-  const camScale = 1 + (scale - 1) * settle;
-  const camTx = tx * settle;
-  const camTy = ty * settle;
+  // First-1.5s (frames 0-45) 9:16 Pattern-Interrupt Hook:
+  // Elastic zoom-punch (1.18 -> 1.0), 2-3px headline slam micro-shake, and fast accent slash/flash sweep
+  const activeHook = Boolean(isOpeningHook && isVertical);
+  const hookPunchSpring = activeHook
+    ? spring({
+        frame,
+        fps,
+        config: { damping: 11, stiffness: 215, mass: 0.65 },
+      })
+    : 1;
+  const hookZoomFactor =
+    activeHook && frame <= 45 ? 1 + 0.18 * (1 - hookPunchSpring) : 1;
+  const hookShakeAmp = activeHook
+    ? interpolate(frame, [3, 6, 16], [0, 2.8, 0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 0;
+  const hookShakeX = hookShakeAmp > 0 ? Math.sin(frame * 2.9) * hookShakeAmp : 0;
+  const hookShakeY = hookShakeAmp > 0 ? Math.cos(frame * 3.5) * (hookShakeAmp * 0.78) : 0;
+  const hookSlashActive = activeHook && frame <= 32;
+  const hookSlashX = hookSlashActive
+    ? interpolate(frame, [1, 24], [-360, width + 360], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : -500;
+  const hookFlashOpacity = hookSlashActive
+    ? interpolate(frame, [0, 5, 14, 28], [0.10, 0.24, 0.08, 0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 0;
+
+  const camScale = (1 + (scale - 1) * settle) * hookZoomFactor;
+  const camTx = tx * settle + hookShakeX;
+  const camTy = ty * settle + hookShakeY;
   const camRot = rot * settle;
 
   // 3-layer depth parallax offsets
@@ -156,10 +193,13 @@ export const CameraStage: React.FC<CameraStageProps> = ({
         <AbsoluteFill
           style={{
             zIndex: 0,
-            transform: `translate3d(${bgTx.toFixed(2)}px, ${bgTy.toFixed(2)}px, 0) scale(${(
-              1.02 +
-              (camScale - 1) * 0.45
+            transform: `translate3d(${(bgTx + hookShakeX * 0.85).toFixed(2)}px, ${(
+              bgTy + hookShakeY * 0.85
+            ).toFixed(2)}px, 0) scale(${(
+              (1.02 + (scale - 1) * settle * 0.45) *
+              hookZoomFactor
             ).toFixed(4)})`,
+            transformOrigin: "50% 48%",
           }}
         >
           {backgroundMedia}
@@ -303,6 +343,35 @@ export const CameraStage: React.FC<CameraStageProps> = ({
           })}
         </svg>
       </AbsoluteFill>
+
+      {/* ==================== LAYER 3.5: SCENE 1 PATTERN-INTERRUPT ACCENT SLASH & FLASH (Frames 0-32) ==================== */}
+      {hookSlashActive && (
+        <AbsoluteFill style={{ zIndex: 27, pointerEvents: "none", overflow: "hidden" }}>
+          {/* Brief radial accent flash bloom (never obscures frame-0 headline legibility) */}
+          <AbsoluteFill
+            style={{
+              background: `radial-gradient(ellipse 72% 46% at 50% 28%, ${palette.accent} 0%, transparent 72%)`,
+              opacity: hookFlashOpacity,
+            }}
+          />
+          {/* High-speed diagonal accent slash ribbon */}
+          <div
+            style={{
+              position: "absolute",
+              top: -180,
+              left: hookSlashX,
+              width: 190,
+              height: height + 360,
+              background: `linear-gradient(90deg, transparent 0%, ${palette.accent} 34%, rgba(255, 255, 255, 0.92) 50%, ${palette.accent} 66%, transparent 100%)`,
+              transform: "skewX(-22deg)",
+              opacity: interpolate(frame, [1, 6, 20, 26], [0, 0.72, 0.45, 0], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+              }),
+            }}
+          />
+        </AbsoluteFill>
+      )}
 
       {/* ==================== LAYER 4: SOFT BROADCAST VIGNETTE + SVG GRAIN ==================== */}
       <AbsoluteFill

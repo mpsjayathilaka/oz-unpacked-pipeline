@@ -89,8 +89,8 @@ const ModuleHeader: React.FC<{
         alignItems: "center",
         justifyContent: "space-between",
         gap: 20,
-        transform: `translateY(${(1 - enter) * 20}px)`,
-        opacity: enter,
+        transform: `translateY(${(1 - enter) * 14}px)`,
+        opacity: Math.min(1, 0.88 + enter * 0.12),
         flexShrink: 0,
       }}
     >
@@ -1701,14 +1701,14 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 18,
-          transform: `translateY(${(1 - enter) * 24}px)`,
-          opacity: enter,
+          transform: `translateY(${(1 - enter) * 16}px)`,
+          opacity: Math.min(1, 0.88 + enter * 0.12),
         }}
       >
         <div style={{ flex: 1 }}>
           <div
             style={{
-              width: 72 * sweepW,
+              width: 24 + 48 * sweepW,
               height: 6,
               borderRadius: 999,
               background: palette.accent,
