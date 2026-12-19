@@ -1,14 +1,15 @@
 {
-  "last_template": "modern_split",
-  "last_motion": "zoom-in",
-  "motion_index": 0,
+  "last_template": "breaking_desk",
+  "last_motion": "zoom-out",
+  "motion_index": 1,
   "recent_templates": [
     "breaking_desk",
     "modern_split",
     "breaking_desk",
     "modern_split",
     "paper_collage",
-    "modern_split"
+    "modern_split",
+    "breaking_desk"
   ],
   "recent_motions": [
     "zoom-in",
@@ -16,7 +17,8 @@
     "pan-left",
     "pan-right",
     "wipe-up",
-    "zoom-in"
+    "zoom-in",
+    "zoom-out"
   ],
-  "updated_at": "2026-12-19T02:38:26Z"
+  "updated_at": "2026-12-19T05:30:47Z"
 }
