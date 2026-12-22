@@ -159,7 +159,7 @@ export const RemotionRoot: React.FC = () => {
               (acc, s) =>
                 acc +
                 Math.max(
-                  75,
+                  30,
                   Number(s.durationInFrames) ||
                     Math.ceil((Number(s.duration_sec) || 8) * FPS)
                 ),

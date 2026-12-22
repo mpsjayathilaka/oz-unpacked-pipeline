@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   Img,
   interpolate,
-  Loop,
   OffthreadVideo,
   spring,
   staticFile,
@@ -235,22 +234,20 @@ const HeroMediaLayer: React.FC<MediaStageProps> = ({
         </AbsoluteFill>
       )}
 
-      {/* Body B-Roll Video (Tier 1 Open-License or Tier 2 Pexels/Pixabay, muted, looping smoothly after 4s) */}
+      {/* Body B-Roll Video (exact-duration gated clip, ZERO hardcoded 10s filler loop) */}
       {hasBroll && frame >= HOOK_PHOTO_FRAMES - 10 && (
         <AbsoluteFill style={{ opacity: brollOpacity }}>
-          <Loop durationInFrames={Math.round(fps * 10)}>
-            <OffthreadVideo
-              src={staticFile(brollFile!)}
-              muted
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: "center",
-                transform: brollTransform,
-              }}
-            />
-          </Loop>
+          <OffthreadVideo
+            src={staticFile(brollFile!)}
+            muted
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: "center",
+              transform: brollTransform,
+            }}
+          />
         </AbsoluteFill>
       )}
     </AbsoluteFill>

@@ -102,19 +102,6 @@ def extract_visual_keywords(
         if pair_2 not in seen:
             seen.add(pair_2)
             cleaned.append(pair_2)
-    if len(tokens) >= 1 and len(cleaned) < max_keywords:
-        cat_hint = {
-            "FINANCE": "finance",
-            "VISA_LAW": "passport",
-            "WEATHER": "weather",
-            "BREAKING": "city",
-            "AUSTRALIA": "sydney",
-        }.get(str(category or "").upper(), "")
-        if cat_hint and cat_hint != tokens[0]:
-            cand = f"{tokens[0]} {cat_hint}"
-            if cand not in seen:
-                seen.add(cand)
-                cleaned.append(cand)
 
     return cleaned[:max_keywords]
 

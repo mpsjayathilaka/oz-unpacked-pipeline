@@ -8,12 +8,14 @@ synthesizes subtle broadcast whoosh/pop sound effects, and renders a 1080x1920
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
 import math
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -26,10 +28,14 @@ import edge_tts
 import requests
 from PIL import Image
 
+from ai_generator import refine_beat_visual_query
 from broll_fetcher import (
+    AssetDedupRegistry,
     DEFAULT_ROTATION_STATE_FILE,
+    DEFAULT_USED_ASSETS_HISTORY_FILE,
     DEFAULT_USED_BROLL_FILE,
     fetch_broll_clip,
+    resolve_beat_media,
     select_reel_template_and_motion,
 )
 from media_fallback import (
@@ -828,6 +834,122 @@ def render_still_remotion(
 STORYBOARD_FPS = 30
 STORYBOARD_TRANSITION_FRAMES = 8
 MAX_STORYBOARD_TOTAL_SEC = 57.2  # Hard cap <= 58.0s
+DEFAULT_RENDER_MANIFEST_FILE = BASE_DIR / "render_manifest.json"
+
+_SECRET_ENV_KEYS = (
+    "GEMINI_API_KEY",
+    "FB_PAGE_ACCESS_TOKEN",
+    "PEXELS_API_KEY",
+    "PIXABAY_API_KEY",
+    "YT_CLIENT_SECRET",
+    "YT_REFRESH_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "SMTP_PASS",
+    "DISCORD_WEBHOOK_URL",
+)
+_SECRET_PATTERN_RE = re.compile(
+    r"(?:AIza[0-9A-Za-z\-_]{20,}|EAA[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|"
+    r"(?:access_token|api_key|token|secret|password)\s*[=:]\s*['\"]?[^\s,'\"&}]+)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_secrets_from_obj(obj: Any) -> Any:
+    """Recursively redact any known env secrets or token patterns before writing manifests."""
+    active_secrets = [
+        os.getenv(k, "").strip()
+        for k in _SECRET_ENV_KEYS
+        if len(os.getenv(k, "").strip()) >= 8
+    ]
+
+    def _clean_str(val: str) -> str:
+        out = _SECRET_PATTERN_RE.sub("[REDACTED]", val)
+        for sec in active_secrets:
+            if sec in out:
+                out = out.replace(sec, "[REDACTED]")
+        return out
+
+    if isinstance(obj, str):
+        return _clean_str(obj)
+    if isinstance(obj, list):
+        return [_scrub_secrets_from_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {str(k): _scrub_secrets_from_obj(v) for k, v in obj.items()}
+    return obj
+
+
+def write_render_manifest(
+    manifest_path: str | Path,
+    *,
+    reel_id: str,
+    script_title: str,
+    category: str,
+    total_duration_sec: float,
+    beats: List[Dict[str, Any]],
+    beat_media_entries: List[Dict[str, Any]],
+    gemini_model: str = "",
+    dedup_registry_path: str | Path = DEFAULT_USED_ASSETS_HISTORY_FILE,
+    dedup_cooldown_days: int = 14,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """
+    Write a secret-scrubbed `render_manifest.json` for every generated reel logging:
+    beat index, role, narration, chosen asset ID/source, duration, subtitle window,
+    relevance score, and `fallback_used` boolean + reason.
+    """
+    media_by_idx = {int(m.get("beat_index", i)): m for i, m in enumerate(beat_media_entries)}
+    manifest_beats: List[Dict[str, Any]] = []
+
+    for idx, sc in enumerate(beats):
+        m = media_by_idx.get(idx, {})
+        wt_list = sc.get("wordTimings") or []
+        audio_dur = round(float(sc.get("durationSec") or sc.get("audio_duration_sec") or sc.get("duration_sec") or 0.0), 3)
+        trim_dur = round(float(sc.get("clip_trim_duration_sec") or sc.get("duration_sec") or audio_dur), 3)
+        manifest_beats.append(
+            {
+                "beat_index": idx,
+                "beat_role": str(sc.get("beat_role") or m.get("beat_role") or f"Beat {idx}"),
+                "visual_module": str(sc.get("visual_module") or ""),
+                "narration_text": str(sc.get("narration_text") or sc.get("voiceover_text") or ""),
+                "visual_meaning_query": str(sc.get("visual_meaning_query") or m.get("visual_meaning_query") or ""),
+                "preferred_framing": str(m.get("preferred_framing") or f"9:16 vertical {sc.get('preferred_framing', 'motion')}"),
+                "forbidden_keywords": list(sc.get("forbidden_keywords") or m.get("forbidden_keywords") or []),
+                "audio_duration_sec": audio_dur,
+                "clip_trim_duration_sec": trim_dur,
+                "subtitle_start_sec": round(float(sc.get("subtitle_start_sec", 0.0)), 3),
+                "subtitle_end_sec": round(float(sc.get("subtitle_end_sec", audio_dur)), 3),
+                "word_count": len(wt_list) if wt_list else len(str(sc.get("narration_text") or "").split()),
+                "asset_id": str(m.get("asset_id") or sc.get("asset_id") or ""),
+                "asset_source": str(m.get("asset_source") or sc.get("asset_source") or ""),
+                "asset_orientation": str(m.get("asset_orientation") or "9:16"),
+                "relevance_score": round(float(m.get("relevance_score", sc.get("relevance_score", 0.0))), 3),
+                "fallback_used": bool(m.get("fallback_used", sc.get("fallback_used", False))),
+                "fallback_reason": str(m.get("fallback_reason") or sc.get("fallback_reason") or ""),
+            }
+        )
+
+    manifest = _scrub_secrets_from_obj(
+        {
+            "schema_version": 1,
+            "reel_id": reel_id,
+            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "script_title": script_title,
+            "category": category,
+            "gemini_model": gemini_model or os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
+            "dry_run": bool(dry_run),
+            "total_duration_sec": round(float(total_duration_sec), 3),
+            "beat_count": len(manifest_beats),
+            "dedup_registry_path": str(Path(dedup_registry_path).name),
+            "dedup_cooldown_days": int(dedup_cooldown_days),
+            "beats": manifest_beats,
+        }
+    )
+
+    out_path = Path(manifest_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    logger.info("Wrote secret-scrubbed render manifest (%d beats) to %s.", len(manifest_beats), out_path)
+    return manifest
 
 
 def _speed_up_mp3_in_place(mp3_path: Path, speed_factor: float) -> float:
@@ -920,10 +1042,10 @@ def synthesize_storyboard_audio(
 
     for idx, s in enumerate(built_scenes):
         scene_total_sec = round(s["durationSec"] + s["_tail_pad"], 3)
-        dur_frames = max(75, math.ceil(scene_total_sec * STORYBOARD_FPS))
+        dur_frames = max(30, math.ceil(scene_total_sec * STORYBOARD_FPS))
         norm_scene_wt = normalize_word_timings(
             s.get("wordTimings"),
-            fallback_text=str(s.get("voiceover_text") or ""),
+            fallback_text=str(s.get("narration_text") or s.get("voiceover_text") or ""),
             fallback_duration_sec=float(s.get("durationSec") or scene_total_sec),
         )
         offset_ms = int(round(running_offset_sec * 1000.0))
@@ -949,6 +1071,10 @@ def synthesize_storyboard_audio(
         clean_scene["wordTimings"] = norm_scene_wt
         clean_scene["durationInFrames"] = dur_frames
         clean_scene["duration_sec"] = round(dur_frames / STORYBOARD_FPS, 2)
+        clean_scene["audio_duration_sec"] = round(float(s["durationSec"]), 3)
+        clean_scene["clip_trim_duration_sec"] = round(dur_frames / STORYBOARD_FPS, 3)
+        clean_scene["subtitle_start_sec"] = round(running_offset_sec, 3)
+        clean_scene["subtitle_end_sec"] = round(running_offset_sec + float(s["durationSec"]), 3)
         final_scenes.append(clean_scene)
 
         overlap_sec = STORYBOARD_TRANSITION_FRAMES / STORYBOARD_FPS if idx < len(built_scenes) - 1 else 0.0
@@ -1061,7 +1187,7 @@ def render_video_remotion(
             if rel_audio:
                 scene_audio_tracks.append((public_dir / rel_audio, cursor_frames / STORYBOARD_FPS))
             sc_frames = max(
-                75,
+                30,
                 int(sc.get("durationInFrames") or math.ceil(float(sc.get("duration_sec") or 6) * STORYBOARD_FPS)),
             )
             cursor_frames += sc_frames - (STORYBOARD_TRANSITION_FRAMES if idx < len(storyboard_scenes) - 1 else 0)
@@ -1182,14 +1308,18 @@ def create_infographic_video(
     motion_override: Optional[str] = None,
     rotation_state_path: Path = DEFAULT_ROTATION_STATE_FILE,
     used_broll_path: Path = DEFAULT_USED_BROLL_FILE,
+    used_assets_history_path: Path = DEFAULT_USED_ASSETS_HISTORY_FILE,
+    render_manifest_path: str | Path = DEFAULT_RENDER_MANIFEST_FILE,
     skip_broll: bool = False,
     news_photo_local_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Full Dynamic Scene-by-Scene Storyboard Reel pipeline:
-    1. Synthesize per-scene Australian English voiceovers + word timings (<58s cap).
-    2. Select non-repeating camera motion (`reel_rotation_state.json`).
-    3. Run strict 3-tier B-roll fetcher (`broll_fetcher.py` + `used_broll_ids.json`).
+    Full Beat-by-Beat Semantic Storyboard Reel pipeline:
+    1. Synthesize per-beat Australian English voiceovers + word timings (<58s cap) so every
+       clip trim duration and subtitle window is locked to actual narration audio duration.
+    2. Resolve unique, strictly-gated 9:16 vertical media per beat via `AssetDedupRegistry`
+       (`used_assets_history.json`) with Gemini query refinement and adjacent-beat merging.
+    3. Write a secret-scrubbed `render_manifest.json` logging every beat's asset & sync data.
     4. Render 1080x1920 30fps MP4 with Remotion Storyboard Engine.
     """
     media_dir = REMOTION_DIR / "public" / "media"
@@ -1247,42 +1377,92 @@ def create_infographic_video(
         motion_override=motion_override,
     )
 
-    # Rotate transitions, camera moves, and opening bg_theme across consecutive Reels
-    if rendered_storyboard_scenes:
-        cam_cycle = ["zoom_into_data", "map_flyin", "pan_across", "pull_back_reveal", "orbit_focus"]
-        trans_cycle = ["diagonal_slash", "circular_iris", "whip_pan", "morph_wipe", "zoom_through"]
-        motion_seed = ["zoom-in", "zoom-out", "pan-left", "pan-right", "wipe-up"].index(
-            style_choice.get("camera_motion", "zoom-in")
-        ) if style_choice.get("camera_motion") in ("zoom-in", "zoom-out", "pan-left", "pan-right", "wipe-up") else 0
-        flip_theme = (motion_seed % 2 == 1) and rendered_storyboard_scenes[0].get("visual_module") != "MediaKenBurns"
-        for i, sc in enumerate(rendered_storyboard_scenes):
-            if flip_theme:
-                sc["bg_theme"] = "alabaster" if i % 2 == 0 else "navy"
-            if sc.get("visual_module") != "InteractiveAusMap" and sc.get("visual_module") != "SplitTimeline":
-                sc["camera_move"] = cam_cycle[(motion_seed + i) % len(cam_cycle)]
-            sc["transition_in"] = trans_cycle[(motion_seed + i) % len(trans_cycle)]
-
     public_dir = REMOTION_DIR / "public"
     dest_photo = public_dir / "news_photo.jpg"
     broll_dest = media_dir / "broll.mp4"
 
-    visual_res = resolve_reel_visuals(
-        image_url=str(article_payload.get("image_url") or ""),
-        keywords=script_payload.get("broll_keywords") or [],
-        dest_photo_path=dest_photo,
-        dest_broll_path=broll_dest,
-        title=str(article_payload.get("title") or script_payload.get("hook") or ""),
-        category=category,
-        direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
-        news_photo_local_path=news_photo_local_path,
-        used_broll_path=used_broll_path,
-        persist_used=persist_state,
-        skip_broll=skip_broll,
+    # Stage optional real article photo first (never overwrites beat-matched B-roll)
+    staged_photo_file = ""
+    if news_photo_local_path and Path(news_photo_local_path).is_file():
+        shutil.copy2(news_photo_local_path, dest_photo)
+        staged_photo_file = dest_photo.name
+    elif str(article_payload.get("image_url") or "").strip():
+        staged_photo_file = stage_news_photo(
+            image_url=str(article_payload.get("image_url") or ""),
+            dest_path=dest_photo,
+        )
+
+    dedup_registry = AssetDedupRegistry(
+        history_path=used_assets_history_path,
+        legacy_ids_path=used_broll_path,
     )
 
-    broll_info = visual_res["broll"]
-    broll_rel_file = visual_res["broll_file"]
-    visual_mode = visual_res["visual_mode"]
+    beat_media_entries: List[Dict[str, Any]] = []
+    if rendered_storyboard_scenes:
+        rendered_storyboard_scenes, beat_media_entries = resolve_beat_media(
+            beats=rendered_storyboard_scenes,
+            output_dir=media_dir,
+            category=category,
+            article_title=str(article_payload.get("title") or script_payload.get("hook") or ""),
+            direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
+            article_photo_rel=staged_photo_file,
+            dedup_registry=dedup_registry,
+            persist_state=persist_state,
+            skip_broll=skip_broll,
+            refine_query_fn=refine_beat_visual_query,
+        )
+        first_beat_broll = next(
+            (str(b.get("brollFile") or "") for b in rendered_storyboard_scenes if b.get("brollFile")),
+            "",
+        )
+        broll_rel_file = first_beat_broll
+        broll_tier = 2 if first_beat_broll else 3
+        visual_mode = (
+            VISUAL_MODE_STOCK
+            if first_beat_broll
+            else (VISUAL_MODE_REFERENCE if staged_photo_file else VISUAL_MODE_EDITORIAL)
+        )
+        broll_info: Dict[str, Any] = {
+            "mode": "beat_by_beat_gated",
+            "beats_resolved": len(beat_media_entries),
+            "video_beats": sum(1 for m in beat_media_entries if m.get("broll_file")),
+            "fallback_beats": sum(1 for m in beat_media_entries if m.get("fallback_used")),
+        }
+    else:
+        visual_res = resolve_reel_visuals(
+            image_url=str(article_payload.get("image_url") or ""),
+            keywords=script_payload.get("broll_keywords") or [],
+            dest_photo_path=dest_photo,
+            dest_broll_path=broll_dest,
+            title=str(article_payload.get("title") or script_payload.get("hook") or ""),
+            category=category,
+            direct_cc_video_url=str(article_payload.get("cc_video_url") or ""),
+            news_photo_local_path=news_photo_local_path,
+            used_broll_path=used_broll_path,
+            persist_used=persist_state,
+            skip_broll=skip_broll,
+        )
+        broll_info = visual_res["broll"]
+        broll_rel_file = visual_res["broll_file"]
+        broll_tier = int(visual_res["broll_tier"])
+        visual_mode = visual_res["visual_mode"]
+        staged_photo_file = visual_res["news_photo_file"]
+
+    title_seed = str(article_payload.get("title") or script_payload.get("hook") or "oz_unpacked")
+    reel_id = f"oz_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{hashlib.sha1(title_seed.encode('utf-8')).hexdigest()[:8]}"
+    manifest = write_render_manifest(
+        manifest_path=render_manifest_path,
+        reel_id=reel_id,
+        script_title=title_seed,
+        category=category,
+        total_duration_sec=audio_duration,
+        beats=rendered_storyboard_scenes,
+        beat_media_entries=beat_media_entries,
+        gemini_model=str(script_payload.get("gemini_model") or ""),
+        dedup_registry_path=used_assets_history_path,
+        dedup_cooldown_days=dedup_registry.cooldown_days,
+        dry_run=not persist_state,
+    )
 
     output_path, props_file = render_video_remotion(
         article=article_payload,
@@ -1294,16 +1474,18 @@ def create_infographic_video(
         template_id=style_choice["template_id"],
         camera_motion=style_choice["camera_motion"],
         broll_file=broll_rel_file,
-        broll_tier=int(visual_res["broll_tier"]),
+        broll_tier=broll_tier,
         news_photo_local_path=None,
         storyboard_scenes=rendered_storyboard_scenes,
         visual_mode=visual_mode,
-        pre_staged_photo_file=visual_res["news_photo_file"],
+        pre_staged_photo_file=staged_photo_file,
     )
 
     return {
         "output_video_path": str(output_path),
         "props_file": str(props_file),
+        "render_manifest_path": str(Path(render_manifest_path)),
+        "render_manifest": manifest,
         "audio_duration": round(audio_duration, 3),
         "word_timings": word_timings,
         "storyboard_scenes": rendered_storyboard_scenes,

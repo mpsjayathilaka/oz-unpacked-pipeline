@@ -107,13 +107,63 @@ VALID_SFX_NAMES = ("whoosh", "chime", "pop", "stamp", "ding")
 
 MAX_REEL_VOICEOVER_WORDS = 142  # ~42-54s spoken aloud -> safely under 58s hard cap
 
-_DEFAULT_BROLL_BY_CATEGORY: Dict[str, List[str]] = {
-    "BREAKING": ["sydney skyline night", "emergency lights city", "australia cityscape"],
-    "FINANCE": ["australian currency", "sydney skyline", "financial district"],
-    "VISA_LAW": ["airport terminal", "courthouse building", "melbourne city street"],
-    "WEATHER": ["storm clouds rain", "ocean waves storm", "australia sky clouds"],
-    "AUSTRALIA": ["sydney harbour", "melbourne street", "australian city"],
+VALID_PREFERRED_FRAMINGS = ("close-up", "wide", "motion")
+ABSTRACT_BUZZWORDS = {
+    "innovation",
+    "success",
+    "growth",
+    "synergy",
+    "economy",
+    "concept",
+    "abstract",
+    "background",
+    "wallpaper",
+    "generic",
+    "lifestyle",
+    "future",
+    "digital",
+    "modern",
+    "business",
+    "corporate",
+    "finance",
+    "money",
+    "australia",
+    "australian",
+    "aussie",
+    "cityscape",
+    "skyline",
+    "news",
+    "update",
+    "breaking",
+    "template",
+    "stock",
 }
+
+_QUERY_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "do", "does",
+    "for", "from", "get", "has", "have", "how", "in", "into", "is", "it", "its",
+    "more", "new", "not", "of", "on", "or", "our", "out", "over", "should",
+    "that", "the", "their", "this", "to", "up", "was", "what", "when", "where",
+    "which", "who", "why", "will", "with", "you", "your", "just", "now", "here",
+    "says", "said", "today", "across", "follow", "oz", "unpacked",
+}
+
+
+class RefinedVisualQuery(BaseModel):
+    visual_meaning_query: str = Field(
+        description=(
+            "Concrete visual search query describing a specific subject + action + setting "
+            "(4-8 words, zero abstract buzzwords like 'economy', 'success', or 'cityscape')."
+        )
+    )
+    preferred_framing: str = Field(
+        default="motion",
+        description="Strictly ONE of: 'close-up', 'wide', or 'motion' (for 9:16 vertical video).",
+    )
+    forbidden_keywords: List[str] = Field(
+        default_factory=list,
+        description="3 to 6 concrete off-topic stock terms to block for this beat.",
+    )
 
 
 class StoryboardDataItem(BaseModel):
@@ -173,8 +223,43 @@ class StoryboardOnScreenData(BaseModel):
 
 
 class StoryboardScene(BaseModel):
+    beat_role: str = Field(
+        default="Core Fact",
+        description="Ordered narrative role: 'Hook', 'Context', 'Core Fact 1', 'Core Fact 2', ..., or 'Payoff/CTA'.",
+    )
+    narration_text: str = Field(
+        default="",
+        description=(
+            "Exact spoken Australian broadcast narration for THIS beat (14-24 words for body beats; "
+            "9-14 words for final Payoff/CTA; total 100-135 words -> 35-55s). Plain spoken text only."
+        ),
+    )
+    visual_meaning_query: str = Field(
+        default="",
+        description=(
+            "Concrete subject + action + setting matching THIS beat's narration_text "
+            "(e.g. 'homeowner reviewing mortgage bill at kitchen table', 'commuters boarding sydney train platform'). "
+            "ZERO abstract buzzwords ('economy', 'success', 'cityscape', 'generic')."
+        ),
+    )
+    target_duration_sec: float = Field(
+        default=6.0,
+        description="Target spoken duration for this beat in seconds (3.5-11.0s; total <= 55s).",
+    )
+    preferred_framing: str = Field(
+        default="motion",
+        description="9:16 vertical camera framing for this beat: strictly 'close-up', 'wide', or 'motion'.",
+    )
+    forbidden_keywords: List[str] = Field(
+        default_factory=list,
+        description=(
+            "3 to 6 concrete off-topic terms to reject during stock media search for this beat "
+            "(e.g. ['cryptocurrency', 'wall street', 'us dollar', 'generic skyline'])."
+        ),
+    )
     duration_sec: float = Field(
-        description="Fast-paced scene duration in seconds (typically 4-7s per beat; total 35-55s, hard cap 58s)."
+        default=6.0,
+        description="Alias of target_duration_sec (3.5-11.0s per beat; total 35-55s, hard cap 58s).",
     )
     bg_theme: str = Field(
         description="Strictly 'navy' (#0F172A) or 'alabaster' (#F8FAFC) — MUST alternate across consecutive scenes."
@@ -207,10 +292,8 @@ class StoryboardScene(BaseModel):
         description="Scene entry SFX: 'whoosh', 'chime', 'pop', 'stamp', or 'ding'."
     )
     voiceover_text: str = Field(
-        description=(
-            "Fast, punchy Australian broadcast narration for THIS beat (14-24 words for body beats; "
-            "9-14 words for final StampOutro; total 100-135 words -> 35-55s). Plain spoken text only."
-        )
+        default="",
+        description="Backward-compatible alias mirroring narration_text.",
     )
 
 
@@ -331,13 +414,92 @@ def _infer_reel_category(article: Dict[str, Any], text_hint: str = "") -> str:
     return "AUSTRALIA"
 
 
-def _normalize_broll_keywords(raw_keywords: Any, category: str) -> List[str]:
+def _sanitize_visual_meaning_query(
+    raw_query: str,
+    narration_text: str = "",
+    headline: str = "",
+) -> str:
+    """
+    Ensure a beat's visual_meaning_query is concrete (subject + action + setting)
+    with zero abstract buzzwords, publisher names, or URLs.
+    """
+    banned_substrings = ("abc", "sbs", "oz unpacked", "ozunpacked", "http", "www", "source", "credit")
+    cleaned = re.sub(r"[^A-Za-z0-9\s-]+", " ", str(raw_query or "").lower())
+    tokens = [
+        t for t in cleaned.split()
+        if len(t) >= 2 and t not in ABSTRACT_BUZZWORDS and not any(b in t for b in banned_substrings)
+    ]
+    if len(tokens) >= 2:
+        return " ".join(tokens[:8]).strip()
+
+    # Derive concrete subject/action tokens directly from THIS beat's narration + headline
+    fallback_blob = re.sub(r"[^A-Za-z0-9\s]+", " ", f"{headline} {narration_text}".lower())
+    derived: List[str] = []
+    for tok in fallback_blob.split():
+        if (
+            len(tok) < 3
+            or tok in _QUERY_STOPWORDS
+            or tok in ABSTRACT_BUZZWORDS
+            or tok.isdigit()
+            or any(b in tok for b in banned_substrings)
+        ):
+            continue
+        if tok not in derived:
+            derived.append(tok)
+        if len(derived) >= 5:
+            break
+    return " ".join(derived).strip()
+
+
+def _normalize_preferred_framing(raw_framing: Any, is_first: bool = False, is_last: bool = False) -> str:
+    text = str(raw_framing or "").strip().lower()
+    if "close" in text:
+        return "close-up"
+    if "wide" in text:
+        return "wide"
+    if "motion" in text or "track" in text or "pan" in text:
+        return "motion"
+    if is_first:
+        return "close-up"
+    if is_last:
+        return "wide"
+    return "motion"
+
+
+def _normalize_forbidden_keywords(raw_forbidden: Any) -> List[str]:
+    cleaned: List[str] = []
+    seen = set()
+    for item in (raw_forbidden or []):
+        phrase = re.sub(r"[^A-Za-z0-9\s-]+", " ", str(item or "").lower())
+        phrase = " ".join(phrase.split()[:4]).strip()
+        if len(phrase) < 3 or phrase in seen:
+            continue
+        seen.add(phrase)
+        cleaned.append(phrase)
+        if len(cleaned) >= 8:
+            break
+    return cleaned
+
+
+def _normalize_broll_keywords(raw_keywords: Any, scenes: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    """
+    Collect concrete visual queries from per-beat `visual_meaning_query` fields first
+    (zero generic category buzzword padding).
+    """
     banned = {"abc", "sbs", "news", "source", "credit", "oz unpacked", "ozunpacked", "http", "www"}
     cleaned: List[str] = []
     seen = set()
+
+    for sc in (scenes or []):
+        q = _sanitize_visual_meaning_query(str(sc.get("visual_meaning_query") or ""))
+        if q and q not in seen:
+            seen.add(q)
+            cleaned.append(q)
+
     for item in (raw_keywords or []):
         phrase = re.sub(r"[^A-Za-z0-9\s-]+", " ", str(item or "").lower())
-        phrase = " ".join(phrase.split()[:4]).strip()
+        tokens = [t for t in phrase.split() if t not in ABSTRACT_BUZZWORDS]
+        phrase = " ".join(tokens[:6]).strip()
         if not phrase or len(phrase) < 4:
             continue
         if any(b in phrase for b in banned):
@@ -345,17 +507,7 @@ def _normalize_broll_keywords(raw_keywords: Any, category: str) -> List[str]:
         if phrase not in seen:
             seen.add(phrase)
             cleaned.append(phrase)
-        if len(cleaned) >= 3:
-            break
-
-    fallbacks = _DEFAULT_BROLL_BY_CATEGORY.get(category, _DEFAULT_BROLL_BY_CATEGORY["AUSTRALIA"])
-    for fb in fallbacks:
-        if len(cleaned) >= 2:
-            break
-        if fb not in seen:
-            cleaned.append(fb)
-            seen.add(fb)
-    return cleaned[:3]
+    return cleaned[:8]
 
 
 def _normalize_module_name(raw: Any, fallback: str) -> str:
@@ -529,43 +681,24 @@ def _normalize_storyboard_scenes(
     - Valid `accent_color`, `sam_pose`, `sfx`, and balanced total duration (40-55s, cap <= 58s)
     """
     scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:8]
+    if not scenes_in:
+        raise ValueError("Gemini storyboard returned zero beats; refusing to inject repetitive filler templates.")
 
-    # Ensure at least 5 fast visual beats (4-7s each) for high retention
-    while len(scenes_in) < 5:
-        idx = len(scenes_in)
-        scenes_in.append(
-            {
-                "duration_sec": 7.5 if idx < 4 else 5.5,
-                "bg_theme": "navy" if idx % 2 == 0 else "alabaster",
-                "accent_color": "amber" if idx % 2 == 0 else "mint",
-                "visual_module": "StampOutro" if idx == 4 else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
-                "on_screen_data": {
-                    "headline": hook if idx == 0 else (key_takeaway or "Key Australian Update"),
-                    "subtitle": key_takeaway or hook,
-                    "cta_question": cta_question,
-                },
-                "sam_pose": "celebrating" if idx == 4 else "pointing_at_graph",
-                "camera_move": VALID_CAMERA_MOVES[idx % len(VALID_CAMERA_MOVES)],
-                "transition_in": VALID_TRANSITIONS[idx % len(VALID_TRANSITIONS)],
-                "sfx": "stamp" if idx == 4 else "whoosh",
-                "voiceover_text": (
-                    f"{cta_question} Follow Oz Unpacked for your daily Australian news."
-                    if idx == 4
-                    else (key_takeaway or hook)
-                ),
-            }
-        )
-
-    # Ensure the last scene is StampOutro
+    # Ensure the final beat is Payoff/CTA (StampOutro) without inventing repetitive body filler beats
     last_mod = _normalize_module_name(scenes_in[-1].get("visual_module"), "")
     if last_mod != "StampOutro":
         if len(scenes_in) < 8:
             scenes_in.append(
                 {
+                    "beat_role": "Payoff/CTA",
+                    "target_duration_sec": 5.5,
                     "duration_sec": 5.5,
                     "bg_theme": "navy",
                     "accent_color": "amber",
                     "visual_module": "StampOutro",
+                    "visual_meaning_query": _sanitize_visual_meaning_query("", key_takeaway or hook, hook),
+                    "preferred_framing": "wide",
+                    "forbidden_keywords": ["generic background", "abstract loop"],
                     "on_screen_data": {
                         "headline": "OZ UNPACKED",
                         "subtitle": key_takeaway,
@@ -575,11 +708,13 @@ def _normalize_storyboard_scenes(
                     "camera_move": "pull_back_reveal",
                     "transition_in": "circular_iris",
                     "sfx": "stamp",
+                    "narration_text": f"{cta_question} Follow Oz Unpacked for your daily Australian news.",
                     "voiceover_text": f"{cta_question} Follow Oz Unpacked for your daily Australian news.",
                 }
             )
         else:
             scenes_in[-1]["visual_module"] = "StampOutro"
+            scenes_in[-1]["beat_role"] = "Payoff/CTA"
 
     default_accent_by_cat = {
         "BREAKING": "coral",
@@ -716,23 +851,54 @@ def _normalize_storyboard_scenes(
         raw_prop = str(osd_raw.get("prop_focus") or "").strip().lower()
         prop_focus = raw_prop if raw_prop in VALID_PROP_FOCUSES else ("passport_stamp" if module == "FloatingPropCollage" else "")
 
-        # 6. Voiceover text & target duration (fast-paced 3.5-8.5s beats)
-        vo = polish_narration_for_voiceover(str(raw.get("voiceover_text") or ""))
+        # 6. Beat role, narration_text, visual_meaning_query, preferred_framing, forbidden_keywords & target_duration_sec
+        raw_vo = str(raw.get("narration_text") or raw.get("voiceover_text") or "").strip()
+        vo = polish_narration_for_voiceover(raw_vo)
         if not vo:
             vo = (
                 f"{cta_question} Follow Oz Unpacked for your daily Australian news."
                 if is_last
                 else f"{headline}. {subtitle}".strip(". ") + "."
             )
+
+        raw_role = str(raw.get("beat_role") or "").strip()
+        if is_first:
+            beat_role = "Hook"
+        elif is_last:
+            beat_role = "Payoff/CTA"
+        elif raw_role:
+            beat_role = raw_role[:28]
+        else:
+            beat_role = f"Core Fact {idx}"
+
         try:
-            dur = float(raw.get("duration_sec") or (5.5 if is_last else 7.0))
+            raw_dur = raw.get("target_duration_sec") or raw.get("duration_sec") or (5.5 if is_last else 7.0)
+            dur = float(raw_dur)
         except (TypeError, ValueError):
             dur = 5.5 if is_last else 7.0
         dur = round(max(3.5, min(12.0, dur)), 2)
 
+        visual_meaning_query = _sanitize_visual_meaning_query(
+            str(raw.get("visual_meaning_query") or ""),
+            narration_text=vo,
+            headline=headline,
+        )
+        preferred_framing = _normalize_preferred_framing(
+            raw.get("preferred_framing"),
+            is_first=is_first,
+            is_last=is_last,
+        )
+        forbidden_keywords = _normalize_forbidden_keywords(raw.get("forbidden_keywords"))
+
         normalized.append(
             {
                 "scene_index": idx,
+                "beat_role": beat_role,
+                "narration_text": vo,
+                "visual_meaning_query": visual_meaning_query,
+                "target_duration_sec": dur,
+                "preferred_framing": preferred_framing,
+                "forbidden_keywords": forbidden_keywords,
                 "duration_sec": dur,
                 "bg_theme": bg_theme,
                 "accent_color": accent,
@@ -763,21 +929,25 @@ def _normalize_storyboard_scenes(
         prev_transition = transition_in
 
     # Enforce hard voiceover word cap across scenes (<= 142 words -> safely <= 58s)
-    total_words = sum(len(s["voiceover_text"].split()) for s in normalized)
+    total_words = sum(len(s["narration_text"].split()) for s in normalized)
     if total_words > MAX_REEL_VOICEOVER_WORDS:
         scale = MAX_REEL_VOICEOVER_WORDS / total_words
         for s in normalized:
-            target_w = max(8, int(len(s["voiceover_text"].split()) * scale))
-            words = s["voiceover_text"].split()
+            target_w = max(8, int(len(s["narration_text"].split()) * scale))
+            words = s["narration_text"].split()
             if len(words) > target_w:
-                s["voiceover_text"] = " ".join(words[:target_w]).rstrip(",;:-") + "."
+                clipped = " ".join(words[:target_w]).rstrip(",;:-") + "."
+                s["narration_text"] = clipped
+                s["voiceover_text"] = clipped
 
     # Clamp sum of planned durations cleanly to <= 55.0s
-    total_dur = sum(s["duration_sec"] for s in normalized)
+    total_dur = sum(s["target_duration_sec"] for s in normalized)
     if total_dur > 55.0:
         ratio = 54.0 / total_dur
         for s in normalized:
-            s["duration_sec"] = round(max(4.0, s["duration_sec"] * ratio), 2)
+            clamped = round(max(3.5, s["target_duration_sec"] * ratio), 2)
+            s["target_duration_sec"] = clamped
+            s["duration_sec"] = clamped
 
     return normalized
 
@@ -850,9 +1020,9 @@ def _normalize_payload(data: Dict[str, Any], article: Dict[str, Any]) -> Dict[st
     data["storyboard_scenes"] = scenes
     data["slides"] = _build_legacy_slides_from_storyboard(scenes)
 
-    combined_vo = " ".join(s["voiceover_text"] for s in scenes if s.get("voiceover_text")).strip()
+    combined_vo = " ".join(s["narration_text"] for s in scenes if s.get("narration_text")).strip()
     data["voiceover_script"] = combined_vo
-    data["broll_keywords"] = _normalize_broll_keywords(data.get("broll_keywords"), category)
+    data["broll_keywords"] = _normalize_broll_keywords(data.get("broll_keywords"), scenes=scenes)
 
     yt_title = strip_source_and_credit_links(str(data.get("yt_title") or article.get("title") or hook)).strip()
     if "#shorts" not in yt_title.lower():
@@ -935,11 +1105,19 @@ STRICT STORYBOARD RULES:
 1. FACTUAL ACCURACY ONLY: Use strictly real figures, dates, names, and locations from the
    article above. NEVER invent stats or quotes. If no number exists, leave `primary_stat` as "".
 2. `category`: Strictly ONE of `"BREAKING"`, `"FINANCE"`, `"VISA_LAW"`, `"WEATHER"`, `"AUSTRALIA"`.
-3. `scenes`: Create **6 to 7 fast visual beats** (~4-7s each) covering the top 2-3 facts + key takeaway:
+3. `scenes`: Break the script into **5 to 7 ordered semantic beats** (`Hook`, `Context` / `Core Fact 1..N`, `Payoff/CTA`) targeting **38 to 52 seconds** total.
+   CRITICAL BEAT-BY-BEAT VISUAL PLANNING RULES (NO single generic visual query for the whole reel!):
+   - Every single beat MUST define:
+     * `beat_role`: `"Hook"`, `"Context"`, `"Core Fact 1"`, `"Core Fact 2"`, ..., `"Payoff/CTA"`.
+     * `narration_text` (and mirror in `voiceover_text`): punchy Australian broadcast narration for THIS beat (14-22 words for body beats; 9-14 words for final Payoff/CTA; total 100-132 words; plain spoken text only, zero markdown/emojis/hashtags).
+     * `visual_meaning_query`: a **unique, concrete subject + action + setting** that literally depicts THIS beat's `narration_text` (e.g. `"homeowner reading mortgage statement at kitchen table"`, `"commuters walking through sydney train barrier"`, `"supermarket shopper checking grocery shelf prices"`). ZERO abstract buzzwords (`"economy"`, `"success"`, `"cityscape"`, `"australia"`, `"finance"`, `"generic"`, `"background"`). Every beat's query MUST differ from all other beats!
+     * `target_duration_sec` (and mirror in `duration_sec`): realistic spoken length for this beat (3.5-11.0s).
+     * `preferred_framing`: strictly ONE of `"close-up"`, `"wide"`, or `"motion"` (all shot for 9:16 vertical video).
+     * `forbidden_keywords`: 3 to 6 concrete off-topic stock terms to block for THIS beat (e.g. `["cryptocurrency", "wall street", "us dollar", "beach vacation"]`).
    - **`bg_theme` MUST ALTERNATE strictly**: `"navy"` (#0F172A) <-> `"alabaster"` (#F8FAFC) every beat!
    - **`accent_color`**: `"mint"` (#10B981), `"coral"` (#F43F5E), or `"amber"` (#F59E0B).
-   - **`visual_module` (NEVER repeat back-to-back!)**: Combine Hybrid News Photo + Advanced SVG/Physics modules:
-     * `"MediaKenBurns"`: Full-bleed real news photo inside Virtual Camera + animated floating stat & kinetic corner sweeps (include on Scene 1 or 2 when the article has a photo!).
+   - **`visual_module` (NEVER repeat back-to-back!)**: Alternate beat-matched 9:16 vertical B-roll (`"MediaKenBurns"`) with Advanced SVG/Physics modules (include `"MediaKenBurns"` on at least 2 to 3 non-consecutive body beats, e.g. Beat 0 Hook and Beat 2 Core Fact, so each beat showcases a distinct 9:16 vertical clip matching its `visual_meaning_query`):
+     * `"MediaKenBurns"`: Full-bleed beat-matched 9:16 vertical B-roll (or real news photo on Hook only if video unavailable) inside Virtual Camera + animated floating stat & kinetic corner sweeps.
      * `"PhysicsCoinGate"`: Hydraulic sliding threshold gate + parabolic arcing coins + rolling scoreboard (`secondary_stat` -> `primary_stat`).
      * `"InteractiveAusMap"`: Stylized Australia SVG map zooming across cities/states with radar pins & dashed arcs (set `map_cities` e.g. `["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth"]`).
      * `"LiveLineChart"`: SVG `strokeDashoffset` live curve + moving dot tooltip (3-5 ordered numeric `items`).
@@ -954,11 +1132,7 @@ STRICT STORYBOARD RULES:
      * `camera_move`: `"zoom_into_data"`, `"map_flyin"`, `"pan_across"`, `"pull_back_reveal"`, or `"orbit_focus"`.
      * `transition_in`: `"diagonal_slash"`, `"circular_iris"`, `"whip_pan"`, `"morph_wipe"`, or `"zoom_through"`.
      * `sfx`: `"whoosh"`, `"chime"`, `"pop"`, `"stamp"` (best for StampOutro), or `"ding"`.
-   - **`voiceover_text`**: Write punchy, fast-paced Australian broadcast narration:
-     * Body beats: **14 to 22 spoken words EACH** so the entire 6-7 beat Reel totals **100 to 132 spoken words (~38 to 52 seconds spoken aloud!)**.
-     * Final `StampOutro` beat: **9 to 14 spoken words** asking the debate question + `"Follow Oz Unpacked for your daily Australian news."`
-     * Plain spoken text ONLY — NO stage directions, NO markdown, NO emojis, NO hashtags.
-4. `broll_keywords`: 2 to 3 concrete visual English B-roll search phrases (2-3 words each, NO publisher names).
+4. `broll_keywords`: Mirror the distinct concrete `visual_meaning_query` values from your body beats (NO abstract buzzwords, NO publisher names).
 5. `fb_caption` & `yt_description`: Engaging summary + discussion question.
    CRITICAL: NEVER include any URLs, external links, or `"Source:"` / `"Credit:"` text.
 6. `yt_title`: Catchy YouTube Shorts title strictly under 80 characters, MUST include `#Shorts`.
@@ -1047,11 +1221,109 @@ STRICT STORYBOARD RULES:
     modules = [s["visual_module"] for s in payload["storyboard_scenes"]]
     themes = [s["bg_theme"] for s in payload["storyboard_scenes"]]
     logger.info(
-        "Generated %d-scene storyboard: category=%s, modules=%s, themes=%s, total_words=%d",
+        "Generated %d-scene semantic storyboard: category=%s, modules=%s, themes=%s, total_words=%d",
         len(payload["storyboard_scenes"]),
         payload["category"],
         modules,
         themes,
         len(payload["voiceover_script"].split()),
     )
+    payload["gemini_model"] = getattr(interaction, "model", None) or primary_model
     return payload
+
+
+def refine_beat_visual_query(
+    narration_text: str,
+    failed_query: str,
+    forbidden_keywords: Optional[List[str]] = None,
+    category: str = "AUSTRALIA",
+    article_title: str = "",
+) -> Dict[str, Any]:
+    """
+    Re-query Gemini with a focused semantic refinement prompt when a beat's initial
+    stock media search returns no clip passing strict 9:16 + duration + relevance gates.
+    Never falls back to generic buzzwords; falls back deterministically to concrete
+    narration nouns only if GEMINI_API_KEY is unset or the API call fails.
+    """
+    existing_forbidden = _normalize_forbidden_keywords(forbidden_keywords)
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if api_key:
+        primary_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        candidate_models = [primary_model]
+        if FALLBACK_GEMINI_MODEL not in candidate_models:
+            candidate_models.append(FALLBACK_GEMINI_MODEL)
+
+        prompt = (
+            "You are a stock-footage researcher for an Australian 9:16 vertical news reel.\n"
+            "The previous visual search query returned ZERO usable 9:16 vertical video clips.\n"
+            f"STORY TITLE: {article_title}\n"
+            f"CATEGORY: {category}\n"
+            f"BEAT NARRATION: {narration_text}\n"
+            f"FAILED QUERY: {failed_query}\n"
+            f"ALREADY FORBIDDEN: {', '.join(existing_forbidden)}\n\n"
+            "Return a strict JSON object with a DIFFERENT, highly filmable, concrete stock video query "
+            "(subject + action + setting, 2-4 simple English words that real Pexels/Pixabay vertical videos have), "
+            "a preferred_framing ('close-up', 'wide', or 'motion'), and 3-6 forbidden_keywords. "
+            "ZERO abstract buzzwords (no 'economy', 'success', 'cityscape', 'generic', 'australia')."
+        )
+        for model_name in candidate_models:
+            try:
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=types.HttpOptions(
+                        timeout=18_000,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+                interaction = client.interactions.create(
+                    model=model_name,
+                    input=prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": RefinedVisualQuery.model_json_schema(),
+                    },
+                    generation_config={"thinking_level": "low"},
+                    timeout=18.0,
+                )
+                if interaction and interaction.output_text:
+                    refined = RefinedVisualQuery.model_validate_json(interaction.output_text)
+                    q = _sanitize_visual_meaning_query(refined.visual_meaning_query, narration_text=narration_text)
+                    if q and q.lower() != failed_query.strip().lower():
+                        merged_forb = _normalize_forbidden_keywords(existing_forbidden + refined.forbidden_keywords)
+                        return {
+                            "visual_meaning_query": q,
+                            "preferred_framing": _normalize_preferred_framing(refined.preferred_framing),
+                            "forbidden_keywords": merged_forb,
+                            "refined_by": f"gemini:{model_name}",
+                        }
+            except Exception as exc:
+                logger.warning(
+                    "Gemini '%s' beat visual query refinement failed (%s); trying next fallback.",
+                    model_name,
+                    type(exc).__name__,
+                )
+
+    # Deterministic concrete noun extraction from narration_text (excluding failed query tokens)
+    failed_tokens = set(re.sub(r"[^a-z0-9]+", " ", str(failed_query or "").lower()).split())
+    alt_tokens: List[str] = []
+    for tok in re.sub(r"[^a-z0-9]+", " ", str(narration_text or "").lower()).split():
+        if (
+            len(tok) < 3
+            or tok in _QUERY_STOPWORDS
+            or tok in ABSTRACT_BUZZWORDS
+            or tok in failed_tokens
+            or tok.isdigit()
+        ):
+            continue
+        if tok not in alt_tokens:
+            alt_tokens.append(tok)
+        if len(alt_tokens) >= 4:
+            break
+    fallback_q = " ".join(alt_tokens).strip() or _sanitize_visual_meaning_query("", narration_text=narration_text)
+    return {
+        "visual_meaning_query": fallback_q,
+        "preferred_framing": "motion",
+        "forbidden_keywords": existing_forbidden,
+        "refined_by": "deterministic_narration_extract",
+    }
