@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "cooldown_days": 14,
+  "phash_hamming_threshold": 8,
+  "updated_at": "2026-12-22T00:00:00Z",
+  "entries": []
+}

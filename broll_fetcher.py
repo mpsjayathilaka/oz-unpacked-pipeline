@@ -23,6 +23,7 @@ Security: Never prints, logs, or exposes PEXELS_API_KEY or PIXABAY_API_KEY.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -31,18 +32,27 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
-from urllib.parse import urlparse
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import urlparse, urlunparse
 
 import requests
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_ROTATION_STATE_FILE = BASE_DIR / "reel_rotation_state.json"
 DEFAULT_USED_BROLL_FILE = BASE_DIR / "used_broll_ids.json"
+DEFAULT_USED_ASSETS_HISTORY_FILE = BASE_DIR / "used_assets_history.json"
+DEFAULT_ASSET_COOLDOWN_DAYS = 14
+MAX_HISTORY_ENTRIES = 500
+PHASH_HAMMING_THRESHOLD = 8
+MIN_RELEVANCE_SCORE = 0.55
+MAX_VERTICAL_ASPECT_RATIO = 0.72  # 9:16 = 0.5625; strictly rejects square (1.0) & landscape (>1.0)
+MIN_VERTICAL_HEIGHT = 960
+MIN_VERTICAL_WIDTH = 540
 
 REEL_TEMPLATES: Tuple[str, ...] = (
     "breaking_desk",
@@ -185,7 +195,299 @@ def select_reel_template_and_motion(
     }
 
 
-# ---------- USED B-ROLL ID TRACKING (LAST 30 CLIPS) ----------
+# ---------- CROSS-RUN DEDUPLICATION REGISTRY (ID + URL + PERCEPTUAL HASH + COOLDOWN) ----------
+
+def canonicalize_asset_url(url: str) -> str:
+    """Strip query strings/fragments so API keys or signed tokens are never stored."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "", ""))
+    except Exception:
+        return raw.split("?", 1)[0].split("#", 1)[0]
+
+
+def compute_image_dhash(img: Image.Image) -> str:
+    """Compute a 64-bit difference hash (dHash) as a 16-char hex string."""
+    try:
+        gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+        pixels = list(gray.getdata())
+        bits = 0
+        for row in range(8):
+            row_start = row * 9
+            for col in range(8):
+                bits = (bits << 1) | (1 if pixels[row_start + col] > pixels[row_start + col + 1] else 0)
+        return f"{bits:016x}"
+    except Exception:
+        return ""
+
+
+def compute_video_dhash(video_path: Path) -> str:
+    """Extract a representative frame via FFmpeg and compute its 64-bit dHash."""
+    if not video_path.is_file():
+        return ""
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            frame_jpg = Path(tmpdir) / "frame.jpg"
+            cmd = [
+                _find_ffmpeg(),
+                "-y",
+                "-ss",
+                "1.0",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "4",
+                str(frame_jpg),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if proc.returncode != 0 or not frame_jpg.is_file():
+                # Fallback to first frame if video is shorter or seek failed
+                cmd[2:4] = ["-ss", "0.0"]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if proc.returncode == 0 and frame_jpg.is_file():
+                with Image.open(frame_jpg) as im:
+                    return compute_image_dhash(im)
+    except Exception:
+        pass
+    return ""
+
+
+def hamming_distance_hex(hash_a: str, hash_b: str) -> int:
+    """Return Hamming distance between two 64-bit hex perceptual hashes."""
+    if not hash_a or not hash_b or len(hash_a) != len(hash_b):
+        return 64
+    try:
+        xor_val = int(hash_a, 16) ^ int(hash_b, 16)
+        return bin(xor_val).count("1")
+    except ValueError:
+        return 64
+
+
+class AssetDedupRegistry:
+    """
+    Cross-run + intra-reel deduplication registry (`used_assets_history.json`) enforcing a
+    cooldown window across clip IDs, canonical URLs, and 64-bit perceptual hashes (dHash).
+    """
+
+    def __init__(
+        self,
+        history_path: str | Path = DEFAULT_USED_ASSETS_HISTORY_FILE,
+        legacy_ids_path: str | Path = DEFAULT_USED_BROLL_FILE,
+        cooldown_days: Optional[int] = None,
+    ) -> None:
+        self.history_path = Path(history_path)
+        self.legacy_ids_path = Path(legacy_ids_path)
+        env_days = os.getenv("ASSET_COOLDOWN_DAYS", "").strip()
+        if cooldown_days is not None:
+            self.cooldown_days = max(1, int(cooldown_days))
+        elif env_days.isdigit():
+            self.cooldown_days = max(1, int(env_days))
+        else:
+            self.cooldown_days = DEFAULT_ASSET_COOLDOWN_DAYS
+
+        self.entries: List[Dict[str, Any]] = []
+        self.session_entries: List[Dict[str, Any]] = []
+        self._load()
+
+    def _load(self) -> None:
+        loaded: List[Dict[str, Any]] = []
+        if self.history_path.is_file():
+            try:
+                parsed = json.loads(self.history_path.read_text(encoding="utf-8"))
+                raw_entries = parsed.get("entries") if isinstance(parsed, dict) else parsed
+                if isinstance(raw_entries, list):
+                    for item in raw_entries:
+                        if isinstance(item, dict) and item.get("asset_id"):
+                            loaded.append(item)
+            except Exception:
+                pass
+
+        # Merge legacy used_broll_ids.json so historical IDs remain blocked during transition
+        known_ids = {str(e.get("asset_id") or "") for e in loaded}
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for legacy_id in load_used_broll_ids(self.legacy_ids_path):
+            if legacy_id not in known_ids:
+                loaded.append(
+                    {
+                        "asset_id": legacy_id,
+                        "url": "",
+                        "phash": "",
+                        "provider": legacy_id.split(":", 1)[0] if ":" in legacy_id else "legacy",
+                        "beat_role": "legacy",
+                        "used_at": now_iso,
+                    }
+                )
+                known_ids.add(legacy_id)
+
+        self.entries = loaded[-MAX_HISTORY_ENTRIES:]
+
+    def _active_entries(self) -> List[Dict[str, Any]]:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.cooldown_days)
+        active: List[Dict[str, Any]] = []
+        for item in self.entries:
+            ts_raw = str(item.get("used_at") or "").strip()
+            if not ts_raw:
+                active.append(item)
+                continue
+            try:
+                ts = datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                if ts >= cutoff:
+                    active.append(item)
+            except ValueError:
+                active.append(item)
+        return active + self.session_entries
+
+    def is_duplicate(
+        self,
+        asset_id: str,
+        url: str = "",
+        phash: str = "",
+    ) -> Tuple[bool, str]:
+        clean_id = str(asset_id or "").strip()
+        clean_url = canonicalize_asset_url(url)
+        clean_phash = str(phash or "").strip().lower()
+
+        for item in self._active_entries():
+            if clean_id and str(item.get("asset_id") or "").strip() == clean_id:
+                return True, f"duplicate_asset_id:{clean_id}"
+            item_url = str(item.get("url") or "").strip()
+            if clean_url and item_url and item_url == clean_url:
+                return True, f"duplicate_asset_url:{clean_id}"
+            item_phash = str(item.get("phash") or "").strip().lower()
+            if clean_phash and item_phash:
+                dist = hamming_distance_hex(clean_phash, item_phash)
+                if dist <= PHASH_HAMMING_THRESHOLD:
+                    return True, f"duplicate_phash_dist_{dist}:{item.get('asset_id')}"
+        return False, ""
+
+    def record(
+        self,
+        asset_id: str,
+        url: str = "",
+        phash: str = "",
+        provider: str = "",
+        beat_role: str = "",
+        run_id: str = "",
+    ) -> None:
+        clean_id = str(asset_id or "").strip()
+        if not clean_id:
+            return
+        entry = {
+            "asset_id": clean_id,
+            "url": canonicalize_asset_url(url),
+            "phash": str(phash or "").strip().lower(),
+            "provider": str(provider or "").strip(),
+            "beat_role": str(beat_role or "").strip(),
+            "run_id": str(run_id or os.getenv("GITHUB_RUN_ID", "")).strip(),
+            "used_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        self.session_entries.append(entry)
+
+    def save(self) -> Path:
+        merged = (self.entries + self.session_entries)[-MAX_HISTORY_ENTRIES:]
+        self.entries = merged
+        self.session_entries = []
+        self.history_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": 1,
+            "cooldown_days": self.cooldown_days,
+            "phash_hamming_threshold": PHASH_HAMMING_THRESHOLD,
+            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "entries": merged,
+        }
+        self.history_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        # Keep legacy used_broll_ids.json synced for backward compatibility
+        for e in merged[-MAX_USED_BROLL_IDS:]:
+            cid = str(e.get("asset_id") or "")
+            if cid.startswith(("pexels:", "pixabay:")):
+                record_used_broll_id(cid, filepath=self.legacy_ids_path)
+        return self.history_path
+
+
+def is_strict_vertical_9_16(width: int, height: int) -> Tuple[bool, str]:
+    """
+    Enforce strict 9:16 portrait orientation gate before assembly.
+    Rejects landscape, square, and low-res video files.
+    """
+    w = int(width or 0)
+    h = int(height or 0)
+    if w <= 0 or h <= 0:
+        return False, "missing_dimensions"
+    if h <= w:
+        return False, f"wrong_orientation_landscape_{w}x{h}"
+    aspect = w / float(h)
+    if aspect > MAX_VERTICAL_ASPECT_RATIO:
+        return False, f"wrong_aspect_ratio_{aspect:.2f}_{w}x{h}"
+    if w < MIN_VERTICAL_WIDTH or h < MIN_VERTICAL_HEIGHT:
+        return False, f"low_resolution_{w}x{h}"
+    return True, "9:16"
+
+
+def score_clip_relevance(
+    query: str,
+    metadata_text: str,
+    forbidden_keywords: Optional[Sequence[str]] = None,
+    preferred_framing: str = "",
+) -> Tuple[bool, float, str]:
+    """
+    Score semantic relevance of a candidate clip against a beat's concrete
+    `visual_meaning_query` while strictly enforcing `forbidden_keywords`.
+    Returns `(passed, score, reason)`.
+    """
+    meta_clean = re.sub(r"[^a-z0-9]+", " ", str(metadata_text or "").lower()).strip()
+    if not meta_clean:
+        return False, 0.0, "empty_metadata"
+
+    meta_tokens = _tokenize_strict(meta_clean)
+
+    # 1. Hard reject if any forbidden keyword matches
+    for forb in (forbidden_keywords or []):
+        f_clean = re.sub(r"[^a-z0-9]+", " ", str(forb or "").lower()).strip()
+        if not f_clean:
+            continue
+        if f_clean in meta_clean:
+            return False, 0.0, f"forbidden_keyword:{f_clean}"
+        f_tokens = _tokenize_strict(f_clean)
+        if f_tokens and f_tokens.issubset(meta_tokens):
+            return False, 0.0, f"forbidden_tokens:{f_clean}"
+
+    # 2. Stemmed overlap + phrase match against beat query
+    q_clean = " ".join(str(query or "").lower().split())
+    q_tokens = _tokenize_strict(q_clean)
+    if not q_tokens:
+        return False, 0.0, "empty_query"
+
+    if q_clean in meta_clean:
+        base_score = 1.0
+        matched_count = len(q_tokens)
+    else:
+        matched = q_tokens & meta_tokens
+        matched_count = len(matched)
+        denom = float(min(len(q_tokens), 4))
+        base_score = min(1.0, matched_count / denom)
+
+    framing = str(preferred_framing or "").strip().lower()
+    framing_bonus = 0.0
+    if framing == "close-up" and any(t in meta_clean for t in ("close", "detail", "hand", "face", "macro")):
+        framing_bonus = 0.05
+    elif framing == "wide" and any(t in meta_clean for t in ("wide", "aerial", "street", "crowd", "building")):
+        framing_bonus = 0.05
+    elif framing == "motion" and any(t in meta_clean for t in ("walk", "drive", "moving", "traffic", "flow", "pan")):
+        framing_bonus = 0.05
+
+    score = round(min(1.0, base_score + framing_bonus), 3)
+    min_tokens = 1 if len(q_tokens) == 1 else 2
+    if matched_count < min_tokens or score < 0.50:
+        return False, score, f"low_relevance_{score:.2f}"
+    return True, score, "passed"
+
+
+# ---------- USED B-ROLL ID TRACKING (LAST 30 CLIPS — LEGACY COMPAT) ----------
 
 def load_used_broll_ids(filepath: str | Path = DEFAULT_USED_BROLL_FILE) -> List[str]:
     path = Path(filepath)
@@ -311,10 +613,10 @@ def trim_to_vertical_broll(
     clip_duration_sec: float = TARGET_CLIP_SEC,
 ) -> Path:
     """
-    Trim and transcode a source video into a crisp 5-12s muted 1080x1920 30fps
-    vertical H.264/yuv420p segment ready for Remotion OffthreadVideo.
+    Trim and transcode a source video into a crisp muted 1080x1920 30fps
+    vertical H.264/yuv420p segment locked to the exact beat narration duration.
     """
-    dur = max(MIN_CLIP_SEC, min(MAX_CLIP_SEC, float(clip_duration_sec)))
+    dur = max(1.5, min(20.0, float(clip_duration_sec)))
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     vf = (
@@ -374,8 +676,9 @@ def _download_video_to_temp(url: str, dest_path: Path, timeout: int = 25) -> Pat
 
 # ---------- TIER 2 STOCK VIDEO PROVIDERS (PEXELS & PIXABAY) ----------
 
-def _pick_best_pexels_file(video_files: Sequence[Dict[str, Any]]) -> Optional[str]:
-    candidates: List[Tuple[int, str]] = []
+def _pick_best_pexels_file(video_files: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Strictly select ONLY 9:16 portrait MP4 streams (rejecting landscape/square/low-res)."""
+    candidates: List[Tuple[int, Dict[str, Any]]] = []
     for vf in video_files or []:
         if str(vf.get("file_type") or "").lower() != "video/mp4":
             continue
@@ -384,13 +687,13 @@ def _pick_best_pexels_file(video_files: Sequence[Dict[str, Any]]) -> Optional[st
             continue
         w = int(vf.get("width") or 0)
         h = int(vf.get("height") or 0)
-        if w < 540 and h < 540:
+        ok_orient, _ = is_strict_vertical_9_16(w, h)
+        if not ok_orient:
             continue
-        # Prefer crisp portrait HD (720-1280px wide), avoiding massive 4K downloads
-        portrait_bonus = 2000 if h >= w else 0
-        size_penalty = abs(min(w, h) - 1080)
-        score = portrait_bonus + 1500 - size_penalty
-        candidates.append((score, link))
+        # Prefer crisp 1080x1920 portrait HD, avoiding massive 4K downloads
+        size_penalty = abs(w - 1080)
+        score = 3000 - size_penalty
+        candidates.append((score, {"link": link, "width": w, "height": h}))
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -401,14 +704,22 @@ def _search_pexels_clip(
     keywords: Sequence[str],
     used_ids: Set[str],
     api_key: str,
+    *,
+    required_duration_sec: float = MIN_CLIP_SEC,
+    forbidden_keywords: Optional[Sequence[str]] = None,
+    preferred_framing: str = "",
+    dedup_registry: Optional[AssetDedupRegistry] = None,
 ) -> Optional[Dict[str, Any]]:
     headers = {"Authorization": api_key, "User-Agent": "OzUnpackedBrollFetcher/1.0"}
+    min_dur = max(2.0, float(required_duration_sec))
+    best_match: Optional[Dict[str, Any]] = None
+
     for kw in keywords:
         try:
             resp = requests.get(
                 "https://api.pexels.com/videos/search",
                 headers=headers,
-                params={"query": kw, "orientation": "portrait", "per_page": 8, "size": "medium"},
+                params={"query": kw, "orientation": "portrait", "per_page": 12, "size": "medium"},
                 timeout=12,
             )
             resp.raise_for_status()
@@ -424,36 +735,56 @@ def _search_pexels_clip(
             clip_id = f"pexels:{raw_id}"
             if clip_id in used_ids:
                 continue
+
             dur = float(vid.get("duration") or 0)
-            if dur < MIN_CLIP_SEC:
+            if dur < min_dur:
                 continue
 
-            # Build metadata text from URL slug + tags/user/title for strict relevance check
+            picked = _pick_best_pexels_file(vid.get("video_files") or [])
+            if not picked:
+                continue
+
+            if dedup_registry is not None:
+                is_dup, _ = dedup_registry.is_duplicate(clip_id, url=picked["link"])
+                if is_dup:
+                    continue
+
             slug = urlparse(str(vid.get("url") or "")).path.replace("-", " ").replace("/", " ")
             tags_blob = " ".join(str(t) for t in (vid.get("tags") or []))
             meta_blob = f"{slug} {tags_blob}"
-            matched, ratio = video_matches_keyword(kw, meta_blob)
-            if not matched:
-                continue
-
-            dl_url = _pick_best_pexels_file(vid.get("video_files") or [])
-            if not dl_url:
-                continue
-
-            logger.info(
-                "Tier 2 Pexels match: clip=%s, keyword='%s' (score=%.2f, dur=%.0fs)",
-                clip_id,
+            passed, score, _ = score_clip_relevance(
                 kw,
-                ratio,
-                dur,
+                meta_blob,
+                forbidden_keywords=forbidden_keywords,
+                preferred_framing=preferred_framing,
             )
-            return {
+            if not passed:
+                continue
+
+            cand = {
                 "provider": "pexels",
                 "clip_id": clip_id,
-                "download_url": dl_url,
+                "download_url": picked["link"],
+                "width": picked["width"],
+                "height": picked["height"],
+                "orientation": "9:16",
                 "matched_keyword": kw,
+                "relevance_score": score,
                 "duration": dur,
             }
+            if best_match is None or score > float(best_match.get("relevance_score", 0.0)):
+                best_match = cand
+        if best_match is not None:
+            logger.info(
+                "Gated Pexels match: clip=%s, query='%s' (score=%.2f, dur=%.1fs, %dx%d)",
+                best_match["clip_id"],
+                best_match["matched_keyword"],
+                best_match["relevance_score"],
+                best_match["duration"],
+                best_match["width"],
+                best_match["height"],
+            )
+            return best_match
     return None
 
 
@@ -461,13 +792,21 @@ def _search_pixabay_clip(
     keywords: Sequence[str],
     used_ids: Set[str],
     api_key: str,
+    *,
+    required_duration_sec: float = MIN_CLIP_SEC,
+    forbidden_keywords: Optional[Sequence[str]] = None,
+    preferred_framing: str = "",
+    dedup_registry: Optional[AssetDedupRegistry] = None,
 ) -> Optional[Dict[str, Any]]:
+    min_dur = max(2.0, float(required_duration_sec))
+    best_match: Optional[Dict[str, Any]] = None
+
     for kw in keywords:
         try:
             resp = requests.get(
                 "https://pixabay.com/api/videos/",
                 headers={"User-Agent": "OzUnpackedBrollFetcher/1.0"},
-                params={"key": api_key, "q": kw, "per_page": 8, "safesearch": "true"},
+                params={"key": api_key, "q": kw, "per_page": 12, "safesearch": "true"},
                 timeout=12,
             )
             resp.raise_for_status()
@@ -485,41 +824,412 @@ def _search_pixabay_clip(
             if clip_id in used_ids:
                 continue
             dur = float(hit.get("duration") or 0)
-            if dur < MIN_CLIP_SEC:
+            if dur < min_dur:
                 continue
+
+            videos = hit.get("videos") or {}
+            chosen: Optional[Dict[str, Any]] = None
+            for quality_key in ("medium", "large", "small"):
+                v_obj = videos.get(quality_key)
+                if not isinstance(v_obj, dict) or not v_obj.get("url"):
+                    continue
+                w = int(v_obj.get("width") or 0)
+                h = int(v_obj.get("height") or 0)
+                ok_orient, _ = is_strict_vertical_9_16(w, h)
+                if ok_orient:
+                    chosen = {"url": str(v_obj["url"]), "width": w, "height": h}
+                    break
+            if not chosen:
+                continue
+
+            if dedup_registry is not None:
+                is_dup, _ = dedup_registry.is_duplicate(clip_id, url=chosen["url"])
+                if is_dup:
+                    continue
 
             tags_blob = str(hit.get("tags") or "")
             page_slug = urlparse(str(hit.get("pageURL") or "")).path.replace("-", " ").replace("/", " ")
             meta_blob = f"{tags_blob} {page_slug}"
-            matched, ratio = video_matches_keyword(kw, meta_blob)
-            if not matched:
-                continue
-
-            videos = hit.get("videos") or {}
-            chosen_url = ""
-            for quality_key in ("medium", "large", "small"):
-                v_obj = videos.get(quality_key)
-                if isinstance(v_obj, dict) and v_obj.get("url"):
-                    chosen_url = str(v_obj["url"])
-                    break
-            if not chosen_url:
-                continue
-
-            logger.info(
-                "Tier 2 Pixabay match: clip=%s, keyword='%s' (score=%.2f, dur=%.0fs)",
-                clip_id,
+            passed, score, _ = score_clip_relevance(
                 kw,
-                ratio,
-                dur,
+                meta_blob,
+                forbidden_keywords=forbidden_keywords,
+                preferred_framing=preferred_framing,
             )
-            return {
+            if not passed:
+                continue
+
+            cand = {
                 "provider": "pixabay",
                 "clip_id": clip_id,
-                "download_url": chosen_url,
+                "download_url": chosen["url"],
+                "width": chosen["width"],
+                "height": chosen["height"],
+                "orientation": "9:16",
                 "matched_keyword": kw,
+                "relevance_score": score,
                 "duration": dur,
             }
+            if best_match is None or score > float(best_match.get("relevance_score", 0.0)):
+                best_match = cand
+        if best_match is not None:
+            logger.info(
+                "Gated Pixabay match: clip=%s, query='%s' (score=%.2f, dur=%.1fs, %dx%d)",
+                best_match["clip_id"],
+                best_match["matched_keyword"],
+                best_match["relevance_score"],
+                best_match["duration"],
+                best_match["width"],
+                best_match["height"],
+            )
+            return best_match
     return None
+
+
+def _search_mock_catalog(
+    query: str,
+    catalog: Sequence[Dict[str, Any]],
+    *,
+    required_duration_sec: float,
+    forbidden_keywords: Optional[Sequence[str]] = None,
+    preferred_framing: str = "",
+    dedup_registry: Optional[AssetDedupRegistry] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Run the EXACT same strict pre-assembly gates (orientation, duration, dedup,
+    forbidden keywords, relevance score) against an in-memory catalog during dry-run tests.
+    """
+    best: Optional[Dict[str, Any]] = None
+    for item in catalog:
+        clip_id = str(item.get("asset_id") or item.get("clip_id") or "").strip()
+        if not clip_id:
+            continue
+        url = str(item.get("url") or "")
+        phash = str(item.get("phash") or "")
+        if dedup_registry is not None:
+            is_dup, _ = dedup_registry.is_duplicate(clip_id, url=url, phash=phash)
+            if is_dup:
+                continue
+
+        dur = float(item.get("duration_sec") or item.get("duration") or 0.0)
+        if dur < float(required_duration_sec):
+            continue
+
+        ok_orient, _ = is_strict_vertical_9_16(int(item.get("width") or 0), int(item.get("height") or 0))
+        if not ok_orient:
+            continue
+
+        meta_blob = f"{item.get('title', '')} {item.get('tags', '')} {item.get('slug', '')}"
+        passed, score, _ = score_clip_relevance(
+            query,
+            meta_blob,
+            forbidden_keywords=forbidden_keywords,
+            preferred_framing=preferred_framing,
+        )
+        if not passed:
+            continue
+
+        cand = {
+            "provider": str(item.get("provider") or "pexels"),
+            "clip_id": clip_id,
+            "download_url": url,
+            "phash": phash,
+            "width": int(item.get("width") or 1080),
+            "height": int(item.get("height") or 1920),
+            "orientation": "9:16",
+            "matched_keyword": query,
+            "relevance_score": score,
+            "duration": dur,
+            "mock_only": True,
+        }
+        if best is None or score > float(best["relevance_score"]):
+            best = cand
+    return best
+
+
+def resolve_beat_media(
+    beats: List[Dict[str, Any]],
+    output_dir: str | Path,
+    *,
+    category: str = "AUSTRALIA",
+    article_title: str = "",
+    direct_cc_video_url: str = "",
+    article_photo_rel: str = "",
+    dedup_registry: Optional[AssetDedupRegistry] = None,
+    persist_state: bool = True,
+    skip_broll: bool = False,
+    refine_query_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    mock_catalog: Optional[Sequence[Dict[str, Any]]] = None,
+    require_video_all_body_beats: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Resolve unique, strictly-gated 9:16 vertical media per beat — killing repetitive
+    single-clip loops and silent generic fallbacks:
+      1. Search Pexels/Pixabay (or mock catalog) using THIS beat's `visual_meaning_query`,
+         `forbidden_keywords`, `preferred_framing`, exact `duration_sec`, and cross-run dedup.
+      2. On miss, re-query Gemini via `refine_query_fn` for a concrete alternative query
+         and re-run the exact same strict gating.
+      3. On second miss, NEVER insert a tiny recycled template clip — merge visual coverage
+         into an adjacent validated beat (or use real article photo on Hook beat 0 only).
+    Returns `(updated_beats, beat_manifest_entries)`.
+    """
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    registry = dedup_registry or AssetDedupRegistry()
+    pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
+    pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    used_ids: Set[str] = {str(e.get("asset_id") or "") for e in registry._active_entries()}
+
+    manifest_entries: List[Dict[str, Any]] = []
+    updated_beats: List[Dict[str, Any]] = []
+
+    def _search_once(
+        query: str,
+        req_dur: float,
+        forb: Sequence[str],
+        framing: str,
+    ) -> Optional[Dict[str, Any]]:
+        if not query or skip_broll:
+            return None
+        if mock_catalog is not None:
+            return _search_mock_catalog(
+                query,
+                mock_catalog,
+                required_duration_sec=req_dur,
+                forbidden_keywords=forb,
+                preferred_framing=framing,
+                dedup_registry=registry,
+            )
+        match = None
+        if pexels_key:
+            match = _search_pexels_clip(
+                [query],
+                used_ids,
+                pexels_key,
+                required_duration_sec=req_dur,
+                forbidden_keywords=forb,
+                preferred_framing=framing,
+                dedup_registry=registry,
+            )
+        if match is None and pixabay_key:
+            match = _search_pixabay_clip(
+                [query],
+                used_ids,
+                pixabay_key,
+                required_duration_sec=req_dur,
+                forbidden_keywords=forb,
+                preferred_framing=framing,
+                dedup_registry=registry,
+            )
+        return match
+
+    for idx, beat in enumerate(beats):
+        beat_copy = dict(beat)
+        module = str(beat_copy.get("visual_module") or "")
+        beat_role = str(beat_copy.get("beat_role") or ("Hook" if idx == 0 else f"Core Fact {idx}"))
+        narration = str(beat_copy.get("narration_text") or beat_copy.get("voiceover_text") or "")
+        query = str(beat_copy.get("visual_meaning_query") or "").strip()
+        framing = str(beat_copy.get("preferred_framing") or "motion").strip()
+        forbidden = list(beat_copy.get("forbidden_keywords") or [])
+        req_dur = round(
+            float(
+                beat_copy.get("clip_trim_duration_sec")
+                or beat_copy.get("duration_sec")
+                or beat_copy.get("target_duration_sec")
+                or 6.0
+            ),
+            2,
+        )
+
+        is_outro = module == "StampOutro" or beat_role.lower().startswith("payoff")
+        needs_video_media = (
+            not is_outro
+            and (require_video_all_body_beats or module == "MediaKenBurns")
+        )
+
+        if not needs_video_media:
+            beat_copy["brollFile"] = ""
+            beat_copy["asset_id"] = f"module:{module}"
+            beat_copy["asset_source"] = "native_infographic"
+            beat_copy["relevance_score"] = 1.0
+            beat_copy["fallback_used"] = False
+            beat_copy["fallback_reason"] = ""
+            updated_beats.append(beat_copy)
+            manifest_entries.append(
+                {
+                    "beat_index": idx,
+                    "beat_role": beat_role,
+                    "narration_text": narration,
+                    "visual_meaning_query": query,
+                    "preferred_framing": f"9:16 vertical {framing}",
+                    "forbidden_keywords": forbidden,
+                    "clip_trim_duration_sec": req_dur,
+                    "asset_id": f"module:{module}",
+                    "asset_source": "native_infographic",
+                    "asset_orientation": "9:16",
+                    "relevance_score": 1.0,
+                    "fallback_used": False,
+                    "fallback_reason": "",
+                    "broll_file": "",
+                }
+            )
+            continue
+
+        chosen: Optional[Dict[str, Any]] = None
+        fallback_used = False
+        fallback_reason = ""
+        effective_query = query
+
+        # Attempt 1: Primary beat semantic query
+        chosen = _search_once(effective_query, req_dur, forbidden, framing)
+
+        # Attempt 2: Refined Gemini fallback prompt (never generic buzzwords)
+        if chosen is None and refine_query_fn is not None and not skip_broll:
+            refined = refine_query_fn(
+                narration_text=narration,
+                failed_query=query,
+                forbidden_keywords=forbidden,
+                category=category,
+                article_title=article_title,
+            )
+            alt_query = str(refined.get("visual_meaning_query") or "").strip()
+            alt_forb = list(refined.get("forbidden_keywords") or forbidden)
+            alt_framing = str(refined.get("preferred_framing") or framing)
+            if alt_query and alt_query.lower() != query.lower():
+                chosen = _search_once(alt_query, req_dur, alt_forb, alt_framing)
+                if chosen is not None:
+                    effective_query = alt_query
+                    fallback_used = True
+                    fallback_reason = f"refined_query:{refined.get('refined_by', 'gemini')}"
+
+        beat_mp4_rel = ""
+        asset_id = ""
+        asset_source = ""
+        rel_score = 0.0
+        phash = ""
+
+        if chosen is not None:
+            if chosen.get("mock_only"):
+                phash = str(chosen.get("phash") or "")
+                asset_id = str(chosen["clip_id"])
+                asset_source = str(chosen["provider"])
+                rel_score = float(chosen["relevance_score"])
+                beat_mp4_rel = f"media/beat_{idx}_broll.mp4"
+                registry.record(
+                    asset_id=asset_id,
+                    url=str(chosen.get("download_url") or ""),
+                    phash=phash,
+                    provider=asset_source,
+                    beat_role=beat_role,
+                )
+                used_ids.add(asset_id)
+            else:
+                beat_mp4_path = out_dir / f"beat_{idx}_broll.mp4"
+                try:
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        raw_local = Path(tmpdir) / f"beat_{idx}_raw.mp4"
+                        _download_video_to_temp(chosen["download_url"], raw_local)
+                        phash = compute_video_dhash(raw_local)
+                        is_phash_dup, dup_reason = registry.is_duplicate(
+                            chosen["clip_id"],
+                            url=chosen["download_url"],
+                            phash=phash,
+                        )
+                        if is_phash_dup:
+                            raise RuntimeError(f"Rejected perceptual duplicate ({dup_reason}).")
+                        trim_to_vertical_broll(raw_local, beat_mp4_path, clip_duration_sec=req_dur)
+                    beat_mp4_rel = f"media/beat_{idx}_broll.mp4"
+                    asset_id = str(chosen["clip_id"])
+                    asset_source = str(chosen["provider"])
+                    rel_score = float(chosen["relevance_score"])
+                    registry.record(
+                        asset_id=asset_id,
+                        url=str(chosen.get("download_url") or ""),
+                        phash=phash,
+                        provider=asset_source,
+                        beat_role=beat_role,
+                    )
+                    used_ids.add(asset_id)
+                except Exception as exc:
+                    logger.warning("Beat %d gated B-roll download/trim rejected (%s).", idx, type(exc).__name__)
+                    chosen = None
+
+        # Attempt 3: Hook beat 0 may use validated real article photo if no vertical video matched
+        if chosen is None and idx == 0 and article_photo_rel:
+            asset_id = f"article_photo:{hashlib.sha1(article_title.encode('utf-8')).hexdigest()[:10]}"
+            asset_source = "article_photo"
+            rel_score = 0.85
+            fallback_used = True
+            fallback_reason = "article_reference_photo_on_hook"
+            beat_mp4_rel = ""
+
+        beat_copy["brollFile"] = beat_mp4_rel
+        beat_copy["visual_meaning_query"] = effective_query
+        beat_copy["asset_id"] = asset_id
+        beat_copy["asset_source"] = asset_source
+        beat_copy["relevance_score"] = round(rel_score, 3)
+        beat_copy["fallback_used"] = fallback_used
+        beat_copy["fallback_reason"] = fallback_reason
+        updated_beats.append(beat_copy)
+        manifest_entries.append(
+            {
+                "beat_index": idx,
+                "beat_role": beat_role,
+                "narration_text": narration,
+                "visual_meaning_query": effective_query,
+                "preferred_framing": f"9:16 vertical {framing}",
+                "forbidden_keywords": forbidden,
+                "clip_trim_duration_sec": req_dur,
+                "asset_id": asset_id,
+                "asset_source": asset_source,
+                "asset_orientation": "9:16",
+                "relevance_score": round(rel_score, 3),
+                "fallback_used": fallback_used,
+                "fallback_reason": fallback_reason,
+                "broll_file": beat_mp4_rel,
+            }
+        )
+
+    # Attempt 4: Any unresolved media beat merges into an adjacent validated beat
+    # (NEVER inserts a tiny recycled template clip!)
+    for idx, entry in enumerate(manifest_entries):
+        if entry["asset_id"]:
+            continue
+        donor_idx: Optional[int] = None
+        for offset in (-1, 1, -2, 2):
+            cand_i = idx + offset
+            if 0 <= cand_i < len(manifest_entries) and manifest_entries[cand_i]["broll_file"]:
+                donor_idx = cand_i
+                break
+        if donor_idx is not None:
+            donor = manifest_entries[donor_idx]
+            entry["asset_id"] = donor["asset_id"]
+            entry["asset_source"] = f"merged_with_beat_{donor_idx}"
+            entry["broll_file"] = donor["broll_file"]
+            entry["relevance_score"] = donor["relevance_score"]
+            entry["fallback_used"] = True
+            entry["fallback_reason"] = f"merged_into_adjacent_beat_{donor_idx}_no_gated_clip"
+            updated_beats[idx]["brollFile"] = donor["broll_file"]
+            updated_beats[idx]["asset_id"] = donor["asset_id"]
+            updated_beats[idx]["asset_source"] = entry["asset_source"]
+            updated_beats[idx]["fallback_used"] = True
+            updated_beats[idx]["fallback_reason"] = entry["fallback_reason"]
+        else:
+            # No validated video anywhere in reel -> continuous kinetic motion canvas (ZERO static infographic cards!)
+            entry["asset_id"] = "kinetic:motion_canvas"
+            entry["asset_source"] = "kinetic_motion_canvas"
+            entry["relevance_score"] = 0.0
+            entry["fallback_used"] = True
+            entry["fallback_reason"] = "kinetic_motion_canvas_no_gated_stock"
+            updated_beats[idx]["asset_id"] = entry["asset_id"]
+            updated_beats[idx]["asset_source"] = entry["asset_source"]
+            updated_beats[idx]["fallback_used"] = True
+            updated_beats[idx]["fallback_reason"] = entry["fallback_reason"]
+
+    if persist_state:
+        registry.save()
+
+    return updated_beats, manifest_entries
 
 
 # ---------- PUBLIC 3-TIER B-ROLL ORCHESTRATOR ----------

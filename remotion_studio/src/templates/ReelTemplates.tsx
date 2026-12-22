@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   Img,
   interpolate,
-  Loop,
   OffthreadVideo,
   spring,
   staticFile,
@@ -235,22 +234,20 @@ const HeroMediaLayer: React.FC<MediaStageProps> = ({
         </AbsoluteFill>
       )}
 
-      {/* Body B-Roll Video (Tier 1 Open-License or Tier 2 Pexels/Pixabay, muted, looping smoothly after 4s) */}
+      {/* Body B-Roll Video (exact-duration gated clip, ZERO hardcoded 10s filler loop) */}
       {hasBroll && frame >= HOOK_PHOTO_FRAMES - 10 && (
         <AbsoluteFill style={{ opacity: brollOpacity }}>
-          <Loop durationInFrames={Math.round(fps * 10)}>
-            <OffthreadVideo
-              src={staticFile(brollFile!)}
-              muted
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: "center",
-                transform: brollTransform,
-              }}
-            />
-          </Loop>
+          <OffthreadVideo
+            src={staticFile(brollFile!)}
+            muted
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: "center",
+              transform: brollTransform,
+            }}
+          />
         </AbsoluteFill>
       )}
     </AbsoluteFill>
@@ -1326,28 +1323,68 @@ export const ReelTemplateStage: React.FC<ReelTemplateViewProps> = ({
 
       <TopBrandHeader categoryTheme={categoryTheme} isLight={false} stepLabel={stepLabel} />
 
-      {!isOutroPhase && (
-        <BottomKeyFactAndProgress
-          templateId={templateId}
-          categoryTheme={categoryTheme}
-          isHook={isHookPhase}
-          isTakeaway={isFinalSlide}
-          slideIndex={clampedIdx}
-          totalSlides={totalSlides}
-          eyebrow={cardEyebrow}
-          headline={cardHeadline}
-          bodyText={cardBody}
-          statValue={isFinance ? "" : activeSlide.stat_value}
-          progressPct={progressPct}
+      {/* Frameless animated bottom progress line (replaces boxy BottomKeyFactAndProgress card) */}
+      <div
+        style={{
+          position: "absolute",
+          left: 48,
+          right: 112,
+          bottom: 44,
+          height: 6,
+          borderRadius: 999,
+          background: "rgba(255,255,255,0.22)",
+          overflow: "hidden",
+          zIndex: 40,
+        }}
+      >
+        <div
+          style={{
+            width: `${progressPct.toFixed(2)}%`,
+            height: "100%",
+            borderRadius: 999,
+            background: heroAccent,
+            boxShadow: `0 0 14px ${heroAccent}`,
+          }}
         />
-      )}
+      </div>
 
+      {/* Frameless kinetic outro text (replaces boxy TemplateOutroOverlay) */}
       {isOutroPhase && (
-        <TemplateOutroOverlay
-          templateId={templateId}
-          categoryTheme={categoryTheme}
-          ctaQuestion={ctaQuestion}
-        />
+        <AbsoluteFill
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "0 72px",
+            background: "rgba(6, 11, 23, 0.78)",
+            zIndex: 45,
+          }}
+        >
+          <div
+            style={{
+              fontFamily: FONTS.display,
+              fontWeight: 900,
+              fontSize: 66,
+              lineHeight: 1.08,
+              color: "#FFFFFF",
+              textAlign: "center",
+              textShadow: "0 10px 30px rgba(0,0,0,0.85)",
+            }}
+          >
+            {ctaQuestion}
+          </div>
+          <div
+            style={{
+              marginTop: 28,
+              width: 180,
+              height: 7,
+              borderRadius: 999,
+              background: heroAccent,
+              boxShadow: `0 0 18px ${heroAccent}`,
+            }}
+          />
+        </AbsoluteFill>
       )}
     </AbsoluteFill>
   );
