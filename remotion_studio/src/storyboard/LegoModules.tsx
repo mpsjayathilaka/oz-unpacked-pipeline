@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   Img,
   interpolate,
-  Loop,
   OffthreadVideo,
   spring,
   staticFile,
@@ -1582,26 +1581,25 @@ const MediaKenBurnsWithMedia: React.FC<ModuleRenderProps> = ({
       })}${parsedPrimary.suffix}`
     : osd.primary_stat || "";
 
-  const useBroll = Boolean(brollFile) && (scene.scene_index || 0) > 0;
+  const beatBroll = scene.brollFile || brollFile || "";
+  const useBroll = Boolean(beatBroll);
 
   return (
     <AbsoluteFill>
-      {/* Full-Bleed Real Article Photo (or Stock B-Roll) — ZERO SOURCE/PHOTO overlays */}
+      {/* Full-Bleed Beat-Matched 9:16 Vertical B-Roll (locked to exact beat duration, ZERO 10s loop) */}
       <AbsoluteFill style={{ overflow: "hidden", background: STYLE_GUIDE.navyDeep }}>
         {useBroll ? (
-          <Loop durationInFrames={Math.round(fps * 10)}>
-            <OffthreadVideo
-              src={staticFile(brollFile!)}
-              muted
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: "center",
-                transform: `scale(${scale.toFixed(4)}) translate3d(${tx.toFixed(2)}%, 0, 0)`,
-              }}
-            />
-          </Loop>
+          <OffthreadVideo
+            src={staticFile(beatBroll)}
+            muted
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: "center",
+              transform: `scale(${scale.toFixed(4)}) translate3d(${tx.toFixed(2)}%, 0, 0)`,
+            }}
+          />
         ) : newsPhotoFile ? (
           <Img
             src={staticFile(newsPhotoFile)}

@@ -226,12 +226,13 @@ const StoryboardSceneCanvas: React.FC<{
     category,
   };
 
+  const effectiveBrollFile = scene.brollFile || brollFile || "";
   const moduleProps = {
     scene,
     palette,
     isSpeaking,
     newsPhotoFile,
-    brollFile,
+    brollFile: effectiveBrollFile,
     visualMode,
     keyTakeaway,
     cameraMotion,
@@ -290,7 +291,7 @@ const StoryboardSceneCanvas: React.FC<{
 
   const hasPhotoOrVideo =
     visualMode !== "editorial_typographic" &&
-    (Boolean(newsPhotoFile) || Boolean(brollFile));
+    (Boolean(newsPhotoFile) || Boolean(effectiveBrollFile));
   const isPhotoScene = scene.visual_module === "MediaKenBurns" && hasPhotoOrVideo;
 
   const defaultCamMoves = [
@@ -404,7 +405,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
 
   const safeScenes = scenes || [];
   const sceneDurations = safeScenes.map((s) =>
-    Math.max(75, Number(s.durationInFrames) || Math.ceil((Number(s.duration_sec) || 6) * fps))
+    Math.max(30, Number(s.durationInFrames) || Math.ceil((Number(s.duration_sec) || 6) * fps))
   );
 
   const sceneStarts = useMemo(() => {
@@ -427,7 +428,7 @@ export const StoryboardComposition: React.FC<StoryboardCompositionProps> = ({
   const activeScene = safeScenes[activeIdx];
   const hasAnyMedia =
     visualMode !== "editorial_typographic" &&
-    (Boolean(newsPhotoFile) || Boolean(brollFile));
+    (Boolean(newsPhotoFile) || Boolean(activeScene?.brollFile) || Boolean(brollFile));
   const isLightHeader =
     activeScene?.bg_theme === "alabaster" &&
     !(activeScene?.visual_module === "MediaKenBurns" && hasAnyMedia);

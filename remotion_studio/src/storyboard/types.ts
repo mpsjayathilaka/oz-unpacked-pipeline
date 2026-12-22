@@ -81,7 +81,19 @@ export interface StoryboardOnScreenData {
 
 export interface StoryboardScene {
   scene_index?: number;
+  beat_role?: string;
   chapter_label?: string;
+  narration_text?: string;
+  visual_meaning_query?: string;
+  target_duration_sec?: number;
+  preferred_framing?: string;
+  forbidden_keywords?: string[];
+  brollFile?: string;
+  asset_id?: string;
+  asset_source?: string;
+  relevance_score?: number;
+  fallback_used?: boolean;
+  fallback_reason?: string;
   duration_sec: number;
   durationInFrames?: number;
   bg_theme: BgTheme;

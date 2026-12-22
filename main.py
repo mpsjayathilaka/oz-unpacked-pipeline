@@ -36,6 +36,7 @@ VOICEOVER_FILE = str(BASE_DIR / "voiceover.mp3")
 WORD_TIMINGS_FILE = str(BASE_DIR / "word_timings.json")
 OUTPUT_VIDEO_FILE = str(BASE_DIR / "output.mp4")
 METADATA_FILE = str(BASE_DIR / "metadata.json")
+RENDER_MANIFEST_FILE = str(BASE_DIR / "render_manifest.json")
 
 
 def _load_local_env(env_path: Path | str = ENV_FILE) -> None:
@@ -110,7 +111,8 @@ def run_pipeline() -> int:
     )
     logger.info("Saved generated script & metadata to %s.", METADATA_FILE)
 
-    # 3. Synthesize Australian voiceover (<55.5s cap), rotate template/motion, fetch 3-tier B-roll & render MP4
+    # 3. Synthesize per-beat Australian voiceover (<58s cap), resolve beat-gated 9:16 B-roll,
+    #    write render_manifest.json, and render MP4
     render_info = create_infographic_video(
         script_payload=script_payload,
         source_name=article["source"],
@@ -119,6 +121,7 @@ def run_pipeline() -> int:
         word_timings_path=WORD_TIMINGS_FILE,
         article=article,
         persist_state=not dry_run,
+        render_manifest_path=RENDER_MANIFEST_FILE,
     )
 
     metadata_dump["audio_duration"] = render_info["audio_duration"]
@@ -126,6 +129,8 @@ def run_pipeline() -> int:
     metadata_dump["template_id"] = render_info.get("template_id")
     metadata_dump["camera_motion"] = render_info.get("camera_motion")
     metadata_dump["broll"] = render_info.get("broll")
+    metadata_dump["render_manifest_file"] = render_info.get("render_manifest_path")
+    metadata_dump["render_manifest"] = render_info.get("render_manifest")
     Path(METADATA_FILE).write_text(
         json.dumps(metadata_dump, indent=2, ensure_ascii=False),
         encoding="utf-8",
