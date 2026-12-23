@@ -1,9 +1,8 @@
 {
-  "last_template": "modern_split",
-  "last_motion": "zoom-in",
-  "motion_index": 0,
+  "last_template": "paper_collage",
+  "last_motion": "zoom-out",
+  "motion_index": 1,
   "recent_templates": [
-    "breaking_desk",
     "finance_data",
     "paper_collage",
     "modern_split",
@@ -14,10 +13,10 @@
     "breaking_desk",
     "finance_data",
     "breaking_desk",
-    "modern_split"
+    "modern_split",
+    "paper_collage"
   ],
   "recent_motions": [
-    "wipe-up",
     "zoom-in",
     "zoom-out",
     "pan-left",
@@ -28,7 +27,8 @@
     "pan-left",
     "pan-right",
     "wipe-up",
-    "zoom-in"
+    "zoom-in",
+    "zoom-out"
   ],
-  "updated_at": "2026-12-23T08:41:28Z"
+  "updated_at": "2026-12-23T17:47:28Z"
 }
