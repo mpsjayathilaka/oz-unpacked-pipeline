@@ -1172,6 +1172,10 @@ const EditorialSceneStage: React.FC<StageProps> = ({
   });
 
   const osd = scene.on_screen_data || { headline: "" };
+  const rawPrimaryStat = String(osd.primary_stat || "").trim();
+  const cleanPrimaryStat = /^(0|0\.0+|none|null|n\/a|-)$/i.test(rawPrimaryStat)
+    ? ""
+    : rawPrimaryStat;
   const sectionCode = String(sceneIdx + 1).padStart(2, "0");
   const catClean = category === "VISA_LAW" ? "VISA & LAW" : String(category || "AUSTRALIA");
   const floatY = Math.sin(frame * 0.08) * 12;
@@ -1416,7 +1420,7 @@ const EditorialSceneStage: React.FC<StageProps> = ({
               transform: `scale(${ringScale.toFixed(3)}) rotate(${(frame * 0.25).toFixed(1)}deg)`,
             }}
           />
-          {osd.primary_stat && (
+          {cleanPrimaryStat && (
             <div
               style={{
                 position: "absolute",
@@ -1431,7 +1435,7 @@ const EditorialSceneStage: React.FC<StageProps> = ({
                 color: "rgba(255,255,255,0.62)",
               }}
             >
-              KEY FIGURE: <span style={{ color: NEON_RED }}>{osd.primary_stat}</span>
+              KEY FIGURE: <span style={{ color: NEON_RED }}>{cleanPrimaryStat}</span>
             </div>
           )}
           <KineticWordBlock beat={activeBeat} centerY={920} dark baseSize={104} maxWidth={860} />
@@ -1450,7 +1454,7 @@ const EditorialSceneStage: React.FC<StageProps> = ({
           <EditorialHDStamp top={220} label={`${sectionCode} • ${catClean} DATA`} />
           <AESelectionBox left={125} top={580} width={830} height={620} accentRed />
 
-          {osd.primary_stat && (
+          {cleanPrimaryStat && (
             <div
               style={{
                 position: "absolute",
@@ -1475,7 +1479,7 @@ const EditorialSceneStage: React.FC<StageProps> = ({
                   transform: `scale(${(0.85 + 0.15 * enter).toFixed(3)})`,
                 }}
               >
-                {osd.primary_stat}
+                {cleanPrimaryStat}
               </div>
             </div>
           )}
@@ -1585,7 +1589,7 @@ const EditorialSceneStage: React.FC<StageProps> = ({
                 marginBottom: 30,
               }}
             >
-              {osd.primary_stat || catClean}
+              {cleanPrimaryStat || catClean}
             </div>
 
             <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 22 }}>
@@ -1595,7 +1599,11 @@ const EditorialSceneStage: React.FC<StageProps> = ({
                   fps,
                   config: { damping: 14, stiffness: 210 },
                 });
-                const rowText = it.value ? `${it.label}: ${it.value}` : it.label;
+                const cleanVal = /^(0|0\.0+|none|null|n\/a|-)$/i.test(String(it.value || "").trim())
+                  ? ""
+                  : String(it.value || "").trim();
+                const fullRow = cleanVal && cleanVal.length <= 16 ? `${it.label}: ${cleanVal}` : it.label;
+                const rowText = fullRow.split(/\s+/).slice(0, 6).join(" ");
                 return (
                   <div
                     key={idx}

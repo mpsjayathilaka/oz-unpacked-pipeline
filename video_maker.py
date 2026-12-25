@@ -177,6 +177,7 @@ async def _synthesize_edge_tts_with_timings(
 ) -> List[Dict[str, Any]]:
     """Stream edge-tts audio to MP3 while capturing exact WordBoundary millisecond timestamps."""
     tts_rate = os.getenv("TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
+    import re as _re
     clean_text = (
         str(text or "")
         .replace("—", ", ")
@@ -184,6 +185,8 @@ async def _synthesize_edge_tts_with_timings(
         .replace("…", "...")
         .strip()
     )
+    # Prevent English TTS normalizers from expanding "Oz" as "ounces" while preserving on-screen "Oz"
+    clean_text = _re.sub(r"\bOz\b", "Ozz", clean_text)
     last_err: Optional[Exception] = None
     for attempt in range(4):
         if attempt > 0:
@@ -207,6 +210,8 @@ async def _synthesize_edge_tts_with_timings(
                         word_text = str(chunk.get("text", "")).strip()
                         if not word_text:
                             continue
+                        if word_text == "Ozz":
+                            word_text = "Oz"
                         # edge-tts offsets/durations are in 100-nanosecond ticks (10_000 ticks = 1 ms)
                         start_ms = max(0, int(round(float(chunk.get("offset", 0)) / 10_000.0)))
                         dur_ms = max(80, int(round(float(chunk.get("duration", 0)) / 10_000.0)))
