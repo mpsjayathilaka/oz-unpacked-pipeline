@@ -528,29 +528,29 @@ def _normalize_storyboard_scenes(
     - Final scene always `StampOutro`
     - Valid `accent_color`, `sam_pose`, `sfx`, and balanced total duration (40-55s, cap <= 58s)
     """
-    scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:8]
+    scenes_in = [s for s in (raw_scenes or []) if isinstance(s, dict)][:12]
 
-    # Ensure at least 5 fast visual beats (4-7s each) for high retention
-    while len(scenes_in) < 5:
+    # Ensure at least 7 fast visual beats (4-6s each) for Sequence-02 high-retention pacing
+    while len(scenes_in) < 7:
         idx = len(scenes_in)
         scenes_in.append(
             {
-                "duration_sec": 7.5 if idx < 4 else 5.5,
-                "bg_theme": "navy" if idx % 2 == 0 else "alabaster",
-                "accent_color": "amber" if idx % 2 == 0 else "mint",
-                "visual_module": "StampOutro" if idx == 4 else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
+                "duration_sec": 5.5 if idx < 6 else 5.0,
+                "bg_theme": "alabaster" if idx % 2 == 0 else "navy",
+                "accent_color": "coral",
+                "visual_module": "StampOutro" if idx == 6 else BODY_VISUAL_MODULES[idx % len(BODY_VISUAL_MODULES)],
                 "on_screen_data": {
                     "headline": hook if idx == 0 else (key_takeaway or "Key Australian Update"),
                     "subtitle": key_takeaway or hook,
                     "cta_question": cta_question,
                 },
-                "sam_pose": "celebrating" if idx == 4 else "pointing_at_graph",
+                "sam_pose": "celebrating" if idx == 6 else "pointing_at_graph",
                 "camera_move": VALID_CAMERA_MOVES[idx % len(VALID_CAMERA_MOVES)],
                 "transition_in": VALID_TRANSITIONS[idx % len(VALID_TRANSITIONS)],
-                "sfx": "stamp" if idx == 4 else "whoosh",
+                "sfx": "stamp" if idx == 6 else "whoosh",
                 "voiceover_text": (
                     f"{cta_question} Follow Oz Unpacked for your daily Australian news."
-                    if idx == 4
+                    if idx == 6
                     else (key_takeaway or hook)
                 ),
             }
@@ -559,12 +559,12 @@ def _normalize_storyboard_scenes(
     # Ensure the last scene is StampOutro
     last_mod = _normalize_module_name(scenes_in[-1].get("visual_module"), "")
     if last_mod != "StampOutro":
-        if len(scenes_in) < 8:
+        if len(scenes_in) < 12:
             scenes_in.append(
                 {
-                    "duration_sec": 5.5,
+                    "duration_sec": 5.0,
                     "bg_theme": "navy",
-                    "accent_color": "amber",
+                    "accent_color": "coral",
                     "visual_module": "StampOutro",
                     "on_screen_data": {
                         "headline": "OZ UNPACKED",
@@ -920,11 +920,11 @@ def generate_infographic_content(article: Dict[str, Any]) -> Dict[str, Any]:
     body_excerpt = str(article.get("full_text") or article.get("summary") or "")[:1800]
 
     prompt = f"""
-You are the lead motion-graphics director and broadcast scriptwriter for "Oz Unpacked",
-a crisp Vox/TLDR-style Australian news infographic Reel & Shorts studio.
+You are the lead After-Effects editorial motion-graphics director and punchy scriptwriter for "Oz Unpacked",
+a high-contrast kinetic-typography & collage Australian Reel & YouTube Shorts channel (warm archival cream <-> pitch-black crimson neon style).
 
-Turn the following Australian news article into a **Fast-Paced Dynamic Motion Graphics JSON Storyboard**
-with **6 to 7 crisp visual beats** (~4-7 seconds per beat) targeting **38 to 52 seconds** total (strictly under 58s!).
+Turn the following Australian news article into a **Fast-Paced High-Contrast Kinetic Motion-Graphics JSON Storyboard**
+with **8 to 10 punchy visual beats** (~4-5.5 seconds per beat) targeting **42 to 54 seconds** total (strictly under 58s!).
 
 PUBLISHED: {article.get("published", "Recent")}
 HEADLINE: {article.get("title", "")}
@@ -935,29 +935,23 @@ STRICT STORYBOARD RULES:
 1. FACTUAL ACCURACY ONLY: Use strictly real figures, dates, names, and locations from the
    article above. NEVER invent stats or quotes. If no number exists, leave `primary_stat` as "".
 2. `category`: Strictly ONE of `"BREAKING"`, `"FINANCE"`, `"VISA_LAW"`, `"WEATHER"`, `"AUSTRALIA"`.
-3. `scenes`: Create **6 to 7 fast visual beats** (~4-7s each) covering the top 2-3 facts + key takeaway:
-   - **`bg_theme` MUST ALTERNATE strictly**: `"navy"` (#0F172A) <-> `"alabaster"` (#F8FAFC) every beat!
-   - **`accent_color`**: `"mint"` (#10B981), `"coral"` (#F43F5E), or `"amber"` (#F59E0B).
-   - **`visual_module` (NEVER repeat back-to-back!)**: Combine Hybrid News Photo + Advanced SVG/Physics modules:
-     * `"MediaKenBurns"`: Full-bleed real news photo inside Virtual Camera + animated floating stat & kinetic corner sweeps (include on Scene 1 or 2 when the article has a photo!).
-     * `"PhysicsCoinGate"`: Hydraulic sliding threshold gate + parabolic arcing coins + rolling scoreboard (`secondary_stat` -> `primary_stat`).
-     * `"InteractiveAusMap"`: Stylized Australia SVG map zooming across cities/states with radar pins & dashed arcs (set `map_cities` e.g. `["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth"]`).
-     * `"LiveLineChart"`: SVG `strokeDashoffset` live curve + moving dot tooltip (3-5 ordered numeric `items`).
-     * `"AnimatedBarRace"`: Elastic overshoot bars with live rolling counters & winner shimmer sweep.
-     * `"CardFanDeck"`: 3D-perspective flipping cards with glass shimmer sweep (2-3 `items`).
-     * `"FloatingPropCollage"`: Custom animated vector props (`prop_focus`: `"passport_stamp"`, `"spinning_coin"`, `"ticking_clock"`, `"aeroplane"`, or `"gavel"`).
-     * `"SplitTimeline"`: Continuous SVG timeline rail drawing downward with popping milestone nodes.
-     * Final Scene: ALWAYS `"StampOutro"` (articulated celebrating Sam + slamming `OZ UNPACKED` stamp + story-specific A/B debate poll CTA).
-   - **`cta_poll`** (top-level AND on the final `StampOutro` scene's `on_screen_data`): Include `{{"question": "<max 7 words?>", "option_a": "<1-3 words>", "option_b": "<1-3 words>"}}` directly tied to this story (e.g., `"Fair or too strict?"` -> `"Fair"` / `"Too strict"`).
-   - **ARTICULATED SAM, CAMERA & TRANSITIONS (never repeat back-to-back!)**:
-     * `sam_pose`: `"walking_in"`, `"pointing_at_graph"`, `"surprised_jump"`, `"thinking_tilt"`, or `"celebrating"` + crisp 2-5 word `sam_note`.
+3. `scenes`: Create **8 to 10 fast visual beats** (~4-5.5s each) switching rapidly between light editorial cream (`"alabaster"`) and pitch-black neon (`"navy"`):
+   - **Beat 1 (`bg_theme: "alabaster"`)**: Pattern-interrupt hook! Ask a sharp question or reveal a huge surprise/mistake (e.g. `"Paying off an Aussie mortgage? The Reserve Bank just dropped a massive reality check."`).
+   - **Beat 2 (`bg_theme: "navy"`)**: Short rhetorical punchline (8-13 words, e.g. `"Your monthly repayments? Still stuck at peak levels."`).
+   - **Beats 3 to N-1**: Alternate strictly `"alabaster"` <-> `"navy"` every beat! Unpack the real numbers, affected cities/groups, checklist facts (`items` array of 2-3 short `{{"label", "value", "subtext", "highlight"}}` entries), and sharp contrast statement (`"It doesn't reward X. It rewards Y."` style where natural).
+   - **Final Beat (`"StampOutro"`, `bg_theme: "navy"`)**: Ask the debate question (`cta_question`) + `"Follow Oz Unpacked for your daily Australian news."`
+   - **`accent_color`**: `"coral"` (signature crimson-red highlight), `"amber"`, or `"mint"`.
+   - **`visual_module` (NEVER repeat back-to-back!)**: Pick across `"MediaKenBurns"`, `"ChecklistBoosters"`, `"PhysicsCoinGate"`, `"AnimatedBarRace"`, `"CardFanDeck"`, `"FloatingPropCollage"`, `"InteractiveAusMap"`, `"SplitTimeline"`, and final `"StampOutro"`.
+   - **`cta_poll`** (top-level AND on final `StampOutro` `on_screen_data`): `{{"question": "<max 7 words?>", "option_a": "<1-3 words>", "option_b": "<1-3 words>"}}`.
+   - **`camera_move` & `transition_in` (never repeat back-to-back!)**:
+     * `sam_pose`: `"walking_in"`, `"pointing_at_graph"`, `"surprised_jump"`, `"thinking_tilt"`, or `"celebrating"`.
      * `camera_move`: `"zoom_into_data"`, `"map_flyin"`, `"pan_across"`, `"pull_back_reveal"`, or `"orbit_focus"`.
      * `transition_in`: `"diagonal_slash"`, `"circular_iris"`, `"whip_pan"`, `"morph_wipe"`, or `"zoom_through"`.
-     * `sfx`: `"whoosh"`, `"chime"`, `"pop"`, `"stamp"` (best for StampOutro), or `"ding"`.
-   - **`voiceover_text`**: Write punchy, fast-paced Australian broadcast narration:
-     * Body beats: **14 to 22 spoken words EACH** so the entire 6-7 beat Reel totals **100 to 132 spoken words (~38 to 52 seconds spoken aloud!)**.
-     * Final `StampOutro` beat: **9 to 14 spoken words** asking the debate question + `"Follow Oz Unpacked for your daily Australian news."`
-     * Plain spoken text ONLY — NO stage directions, NO markdown, NO emojis, NO hashtags.
+     * `sfx`: `"whoosh"`, `"chime"`, `"pop"`, `"stamp"` (final scene), or `"ding"`.
+   - **`voiceover_text`**: Write punchy, conversational, high-contrast Australian narration (short rhythmic sentences!):
+     * Each body beat: **11 to 17 spoken words** so an 8-10 beat Reel totals **105 to 135 spoken words (~42 to 54 seconds spoken aloud!)**.
+     * Final `StampOutro` beat: **9 to 13 spoken words** ending with `"Follow Oz Unpacked for your daily Australian news."`
+     * Plain spoken text ONLY — NO em-dashes, NO stage directions, NO markdown, NO emojis, NO hashtags.
 4. `broll_keywords`: 2 to 3 concrete visual English B-roll search phrases (2-3 words each, NO publisher names).
 5. `fb_caption` & `yt_description`: Engaging summary + discussion question.
    CRITICAL: NEVER include any URLs, external links, or `"Source:"` / `"Credit:"` text.

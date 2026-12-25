@@ -35,3 +35,4 @@ remotion_studio/public/news_photo.jpg
 remotion_studio/out/
 slide*.png
 o*.png
+!remotion_studio/public/cutouts/*.png

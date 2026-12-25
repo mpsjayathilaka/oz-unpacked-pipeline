@@ -49,7 +49,7 @@ REMOTION_DIR = BASE_DIR / "remotion_studio"
 
 DEFAULT_TTS_VOICE = "en-AU-WilliamNeural"
 FALLBACK_TTS_VOICE = "en-AU-NatashaNeural"
-DEFAULT_TTS_RATE = "+2%"
+DEFAULT_TTS_RATE = "+6%"
 
 
 def _find_binary(name: str) -> str:
@@ -177,39 +177,57 @@ async def _synthesize_edge_tts_with_timings(
 ) -> List[Dict[str, Any]]:
     """Stream edge-tts audio to MP3 while capturing exact WordBoundary millisecond timestamps."""
     tts_rate = os.getenv("TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=tts_rate,
-        boundary="WordBoundary",
+    clean_text = (
+        str(text or "")
+        .replace("—", ", ")
+        .replace("–", ", ")
+        .replace("…", "...")
+        .strip()
     )
-    word_timings: List[Dict[str, Any]] = []
-
-    with output_mp3.open("wb") as audio_fh:
-        async for chunk in communicate.stream():
-            chunk_type = chunk.get("type")
-            if chunk_type == "audio":
-                audio_fh.write(chunk["data"])
-            elif chunk_type == "WordBoundary":
-                word_text = str(chunk.get("text", "")).strip()
-                if not word_text:
-                    continue
-                # edge-tts offsets/durations are in 100-nanosecond ticks (10_000 ticks = 1 ms)
-                start_ms = max(0, int(round(float(chunk.get("offset", 0)) / 10_000.0)))
-                dur_ms = max(80, int(round(float(chunk.get("duration", 0)) / 10_000.0)))
-                end_ms = start_ms + dur_ms
-                word_timings.append(
-                    {
-                        "word": word_text,
-                        "start_ms": start_ms,
-                        "end_ms": end_ms,
-                        "text": word_text,
-                        "start": round(start_ms / 1000.0, 3),
-                        "end": round(end_ms / 1000.0, 3),
-                    }
-                )
-
-    return word_timings
+    last_err: Optional[Exception] = None
+    for attempt in range(4):
+        if attempt > 0:
+            await asyncio.sleep(0.45 * attempt)
+        communicate = edge_tts.Communicate(
+            text=clean_text,
+            voice=voice,
+            rate=tts_rate,
+            boundary="WordBoundary",
+        )
+        word_timings: List[Dict[str, Any]] = []
+        got_audio = False
+        try:
+            with output_mp3.open("wb") as audio_fh:
+                async for chunk in communicate.stream():
+                    chunk_type = chunk.get("type")
+                    if chunk_type == "audio":
+                        audio_fh.write(chunk["data"])
+                        got_audio = True
+                    elif chunk_type == "WordBoundary":
+                        word_text = str(chunk.get("text", "")).strip()
+                        if not word_text:
+                            continue
+                        # edge-tts offsets/durations are in 100-nanosecond ticks (10_000 ticks = 1 ms)
+                        start_ms = max(0, int(round(float(chunk.get("offset", 0)) / 10_000.0)))
+                        dur_ms = max(80, int(round(float(chunk.get("duration", 0)) / 10_000.0)))
+                        end_ms = start_ms + dur_ms
+                        word_timings.append(
+                            {
+                                "word": word_text,
+                                "start_ms": start_ms,
+                                "end_ms": end_ms,
+                                "text": word_text,
+                                "start": round(start_ms / 1000.0, 3),
+                                "end": round(end_ms / 1000.0, 3),
+                            }
+                        )
+            if got_audio:
+                return word_timings
+        except Exception as exc:
+            last_err = exc
+    if last_err:
+        raise last_err
+    return []
 
 
 def generate_voiceover(
