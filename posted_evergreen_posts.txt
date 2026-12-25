@@ -1,2 +1,3 @@
 2026-12-18 | finance_friday | offset-vs-redraw-accounts | Offset versus redraw which saves you more
 2026-12-23 | visa_wednesday | subclass-485-graduate-visa | Navigating the Subclass 485 Graduate Visa Rules
+2026-12-25 | finance_friday | hecs-help-indexation-explained | How HECS HELP indexation actually works
